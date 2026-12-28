@@ -1614,6 +1614,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
         tabs.push({ id: 'fleet', label: hasPerm(user, 'duyet_xe') ? 'Duyệt & Điều xe' : 'Đăng ký xe', icon: 'truck' });
       }
       tabs.push({ id: 'map', label: 'Bản đồ số', icon: 'map' });
+      tabs.push({ id: 'tree_reports', label: 'Báo cáo cây xanh', icon: 'trees' });
       if (hasPerm(user, 'duyet_xe') || hasPerm(user, 'dang_ky_xe') || hasPerm(user, 'quan_ly_tai_khoan')) {
         tabs.push({ id: 'reports', label: 'Báo cáo xe', icon: 'bar-chart-3' });
       }
@@ -1811,21 +1812,31 @@ svg.leaflet-image-layer.leaflet-interactive path {
     setInterval(renderDriverBoard, 60000);
 
 // BẢN ĐỒ SỐ: Google Maps / Leaflet + lớp KML tải lên
+function isMapAdmin() {
+    const u = (typeof getCurrentUser === 'function') ? getCurrentUser() : null;
+    return !!(u && u.role === 'admin');
+}
 function renderMapView(container) {
-    if (container.querySelector('#geoMapSection')) return; // giữ nguyên mức phóng khi dữ liệu đồng bộ
+    const admin = isMapAdmin();
+    const existing = container.querySelector('#geoMapSection');
+    if (existing && existing.dataset.isAdmin === String(admin)) return; // giữ nguyên mức phóng khi dữ liệu đồng bộ
+    if (!admin) window.activePlaceMode = null;
     let savedKey = '';
     try { savedKey = localStorage.getItem('plg_gkey') || ''; } catch (e) {}
-    container.innerHTML = `
-        <section id="geoMapSection" style="margin-bottom:24px">
-            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-                <h3 style="font-weight:700;margin:0">Bình đồ cây xanh XR, Vỉa hè Zone 3 &amp; Miếu Sân Bay · Google Maps</h3>
-                <details style="font-size:12px">
+    const rightCtrl = admin
+        ? `<details style="font-size:12px">
                     <summary style="cursor:pointer;color:#047857;font-weight:600">API key Google Maps (tùy chọn)</summary>
                     <div class="mp-bar" style="margin-top:6px">
                         <input id="geoKey" type="password" value="${escapeHtml(savedKey)}" placeholder="Dán Google Maps API key riêng" aria-label="Google Maps API key">
                         <button type="button" onclick="try{localStorage.setItem('plg_gkey', document.getElementById('geoKey').value.trim());}catch(e){} location.reload()">Áp dụng</button>
                     </div>
-                </details>
+                </details>`
+        : `<span style="font-size:12px;color:#475569;background:#f1f5f9;border:1px solid #cbd5e1;padding:4px 10px;border-radius:999px;font-weight:600">Chế độ chỉ xem · Được xác nhận Đã trồng / Chưa trồng</span>`;
+    container.innerHTML = `
+        <section id="geoMapSection" data-is-admin="${admin}" style="margin-bottom:24px">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+                <h3 style="font-weight:700;margin:0">Bình đồ cây xanh XR, Vỉa hè Zone 3 &amp; Miếu Sân Bay · Google Maps</h3>
+                ${rightCtrl}
             </div>
             <p id="geoMsg" role="status" style="font-size:13px;margin-bottom:8px"></p>
             <div id="geoMap" style="height:72vh;min-height:440px;border-radius:18px;background:#e5e7eb;position:relative;z-index:0;overflow:hidden"></div>
@@ -1851,14 +1862,19 @@ function apecPoints(ab){
 function apecBar(el,onClick,redraw){
     document.getElementById('apecBar')?.remove();
     const bar=document.createElement('div'); bar.id='apecBar'; bar.style.cssText='margin:6px 0;font-size:13px;display:flex;gap:8px;flex-wrap:wrap;align-items:center';
-    const btn=document.createElement('button'), note=document.createElement('span'); btn.type='button'; btn.textContent=apecAB()?'Định vị lại Đại lộ APEC':'Định vị Đại lộ APEC';
-    btn.style.cssText='padding:6px 12px;border-radius:8px;background:#047857;color:#fff';
+    const note=document.createElement('span');
     const total=Object.entries(APEC).filter(([n])=>!isMapLayerRemoved('p:APEC')&&!isMapLayerRemoved('a:'+n)).flatMap(e=>e[1]).length;
+    if (!isMapAdmin()) {
+        note.textContent=apecAB()?`${total} cây APEC (đã định vị).`:`${total} cây APEC chưa có vị trí trên bản đồ.`;
+        bar.append(note); el.before(bar); return;
+    }
+    const btn=document.createElement('button'); btn.type='button'; btn.textContent=apecAB()?'Định vị lại Đại lộ APEC':'Định vị Đại lộ APEC';
+    btn.style.cssText='padding:6px 12px;border-radius:8px;background:#047857;color:#fff';
     note.textContent=apecAB()?`${total} cây APEC (vị trí gần đúng, canh tay). A, B: ${apecAB().map(p=>p.join(', ')).join(' | ')}`:`${total} cây APEC chưa có vị trí trên bản đồ.`;
     let pts=null;
-    btn.onclick=()=>{ window.activePlaceMode='apec'; pts=[]; note.textContent='Bấm điểm A: tim tuyến tại đầu TRÁI bản vẽ.'; };
+    btn.onclick=()=>{ if(!isMapAdmin()) return; window.activePlaceMode='apec'; pts=[]; note.textContent='Bấm điểm A: tim tuyến tại đầu TRÁI bản vẽ.'; };
     onClick((lat,lng)=>{
-        if(window.activePlaceMode!=='apec'||!pts) return; pts.push([+lat.toFixed(7),+lng.toFixed(7)]);
+        if(!isMapAdmin()||window.activePlaceMode!=='apec'||!pts) return; pts.push([+lat.toFixed(7),+lng.toFixed(7)]);
         if(pts.length<2){ note.textContent=`Bấm điểm B: tim tuyến tại đầu PHẢI bản vẽ (cách A khoảng ${Math.round(APEC_LEN)} m).`; return; }
         try { localStorage.setItem('plg_apec_ab',JSON.stringify(pts)); } catch(e) { APEC_AB=pts; }
         pts=null; window.activePlaceMode=null; redraw(); apecBar(el,onClick,redraw);
@@ -1881,14 +1897,19 @@ function msbPoints(ab){
 function msbBar(el,onClick,redraw){
     document.getElementById('msbBar')?.remove();
     const bar=document.createElement('div'); bar.id='msbBar'; bar.style.cssText='margin:6px 0;font-size:13px;display:flex;gap:8px;flex-wrap:wrap;align-items:center';
-    const btn=document.createElement('button'), note=document.createElement('span'); btn.type='button'; btn.textContent=msbAB()?'Định vị lại Miếu Sân Bay':'Định vị Miếu Sân Bay';
-    btn.style.cssText='padding:6px 12px;border-radius:8px;background:#be123c;color:#fff;font-weight:600';
+    const note=document.createElement('span');
     const total=Object.entries(MSB).filter(([n])=>!isMapLayerRemoved('p:MSB')&&!isMapLayerRemoved('m:'+n)).flatMap(e=>e[1]).length;
+    if (!isMapAdmin()) {
+        note.textContent=msbAB()?`${total} cây Miếu Sân Bay (đã định vị).`:`${total} cây Miếu Sân Bay chưa có vị trí trên bản đồ.`;
+        bar.append(note); el.before(bar); return;
+    }
+    const btn=document.createElement('button'); btn.type='button'; btn.textContent=msbAB()?'Định vị lại Miếu Sân Bay':'Định vị Miếu Sân Bay';
+    btn.style.cssText='padding:6px 12px;border-radius:8px;background:#be123c;color:#fff;font-weight:600';
     note.textContent=msbAB()?`${total} cây Miếu Sân Bay (đã định vị). A, B: ${msbAB().map(p=>p.join(', ')).join(' | ')}`:`${total} cây Miếu Sân Bay chưa có vị trí trên bản đồ (DXF cục bộ mm, cần chọn 2 điểm A, B).`;
     let pts=null;
-    btn.onclick=()=>{ window.activePlaceMode='msb'; pts=[]; note.textContent='Bấm điểm A: góc trái dưới khu Miếu Sân Bay.'; };
+    btn.onclick=()=>{ if(!isMapAdmin()) return; window.activePlaceMode='msb'; pts=[]; note.textContent='Bấm điểm A: góc trái dưới khu Miếu Sân Bay.'; };
     onClick((lat,lng)=>{
-        if(window.activePlaceMode!=='msb'||!pts) return; pts.push([+lat.toFixed(7),+lng.toFixed(7)]);
+        if(!isMapAdmin()||window.activePlaceMode!=='msb'||!pts) return; pts.push([+lat.toFixed(7),+lng.toFixed(7)]);
         if(pts.length<2){ note.textContent=`Bấm điểm B: hướng trục phải bản vẽ (cách A khoảng ${Math.round(MSB_LEN)} m).`; return; }
         try { localStorage.setItem('plg_msb_ab',JSON.stringify(pts)); } catch(e) { MSB_AB=pts; }
         pts=null; window.activePlaceMode=null; redraw(); msbBar(el,onClick,redraw);
@@ -2047,6 +2068,58 @@ function purgeLayerData(key) {
 function applyMapPermDeletions() {
     mapPermDel().forEach(k => purgeLayerData(k));
 }
+function speciesKeyFromTreeId(id) {
+    const s = String(id || '');
+    const m = s.match(/^(xr|apec|msb|dailo):(.*):\d+$/);
+    if (!m) return null;
+    const grp = m[1], name = m[2];
+    if (grp === 'xr') return { key: 't:' + name, layer: 'Cây XR', name };
+    if (grp === 'apec') return { key: 'a:' + name, layer: 'Đại lộ APEC', name };
+    if (grp === 'msb') return { key: 'm:' + name, layer: 'Miếu Sân Bay', name };
+    if (grp === 'dailo') return { key: 'dl:' + name, layer: 'Đại Lộ (DXF)', name };
+    return null;
+}
+function getSpeciesByDrawingLayer() {
+    const groups = [];
+    if (!isMapLayerRemoved('p:XR')) {
+        const items = Object.entries(window.TREES || {}).filter(([n]) => !isMapLayerRemoved('t:' + n)).map(([n, v]) => ({ key: 't:' + n, name: n, count: v.length }));
+        if (items.length) groups.push({ id: 'p:XR', label: 'Cây XR', items });
+    }
+    if (!isMapLayerRemoved('p:DAILO') && typeof DAI_LO_DATA === 'object' && DAI_LO_DATA) {
+        const items = Object.entries(DAI_LO_DATA.trees || {}).filter(([n]) => !isMapLayerRemoved('dl:' + n)).map(([n, v]) => ({ key: 'dl:' + n, name: n, count: v.length }));
+        if (items.length) groups.push({ id: 'p:DAILO', label: 'Đại Lộ (DXF)', items });
+    }
+    if (!isMapLayerRemoved('p:APEC')) {
+        const items = Object.entries(APEC || {}).filter(([n]) => !isMapLayerRemoved('a:' + n)).map(([n, v]) => ({ key: 'a:' + n, name: n, count: v.length }));
+        if (items.length) groups.push({ id: 'p:APEC', label: 'Đại lộ APEC', items });
+    }
+    if (!isMapLayerRemoved('p:MSB')) {
+        const items = Object.entries(MSB || {}).filter(([n]) => !isMapLayerRemoved('m:' + n)).map(([n, v]) => ({ key: 'm:' + n, name: n, count: v.length }));
+        if (items.length) groups.push({ id: 'p:MSB', label: 'Miếu Sân Bay', items });
+    }
+    return groups;
+}
+function deleteSpeciesFromLayer(key, label, permanent) {
+    if (!isMapAdmin()) {
+        if (typeof showToast === 'function') showToast('Chỉ tài khoản Admin mới có quyền chỉnh sửa bản đồ.', 'warn');
+        else alert('Chỉ tài khoản Admin mới có quyền chỉnh sửa bản đồ.');
+        return;
+    }
+    const el = document.getElementById('geoMap');
+    if (!el || !key) return;
+    const del = mapDel(), perm = mapPermDel(), hid = mapHidden();
+    if (permanent) {
+        if (!confirm(`XÓA VĨNH VIỄN chủng loại "${label}"? Hành động này không thể khôi phục.`)) return;
+        del.delete(key); hid.delete(key); perm.add(key);
+        purgeLayerData(key);
+        saveSet('plg_map_del', del); saveSet('plg_map_perm_del', perm); saveSet('plg_map_hidden', hid);
+    } else {
+        if (!confirm(`Xóa tạm chủng loại "${label}" khỏi bản đồ? Bạn có thể khôi phục lại trong Quản lý lớp bản đồ.`)) return;
+        del.add(key);
+        saveSet('plg_map_del', del);
+    }
+    const fresh = el.cloneNode(false); el.replaceWith(fresh); showTrees();
+}
 function delBar(el) {
     document.getElementById('delBar')?.remove();
     document.getElementById('mapQuickBar')?.remove();
@@ -2103,6 +2176,7 @@ function delBar(el) {
     kmlBtn.style.cssText = 'padding:6px 12px;border-radius:8px;background:#2563eb;color:#fff;font-weight:600';
     kmlBtn.onclick = () => kmlInput.click();
     kmlInput.onchange = async () => {
+        if (!isMapAdmin()) return;
         const files = Array.from(kmlInput.files || []);
         kmlInput.value = '';
         if (!files.length) return;
@@ -2133,8 +2207,13 @@ function delBar(el) {
         if (msgEl) msgEl.textContent = `Đã thêm ${added.length} lớp KML.`;
         reloadMap();
     };
-    quick.append(togglePanelBtn, kmlBtn, kmlInput, hideAllBtn, showAllBtn);
+    if (isMapAdmin()) {
+        quick.append(togglePanelBtn, kmlBtn, kmlInput, hideAllBtn, showAllBtn);
+    } else {
+        quick.append(togglePanelBtn, hideAllBtn, showAllBtn);
+    }
     el.before(quick);
+    if (!isMapAdmin()) return;
 
     const box = document.createElement('details');
     box.id = 'delBar';
@@ -2167,7 +2246,7 @@ function delBar(el) {
             hb.type = 'button';
             hb.textContent = isHid ? 'Hiện' : 'Ẩn';
             hb.style.color = isHid ? '#0284c7' : '#475569';
-            hb.onclick = () => { if (isHid) hid.delete(key); else hid.add(key); save(); };
+            hb.onclick = () => { if (!isMapAdmin()) return; if (isHid) hid.delete(key); else hid.add(key); save(); };
             actions.append(hb);
         }
 
@@ -2176,6 +2255,7 @@ function delBar(el) {
         b.textContent = off ? 'Khôi phục' : 'Xóa';
         b.style.color = off ? '#047857' : '#d97706';
         b.onclick = () => {
+            if (!isMapAdmin()) return;
             if (off) del.delete(key);
             else { if (!confirm(`Xóa tạm "${label}" khỏi bản đồ?`)) return; del.add(key); }
             save();
@@ -2186,6 +2266,7 @@ function delBar(el) {
         pb.textContent = 'Xóa vĩnh viễn';
         pb.style.cssText = 'color:#dc2626;font-weight:600';
         pb.onclick = () => {
+            if (!isMapAdmin()) return;
             if (!confirm(`XÓA VĨNH VIỄN "${label}"? Hành động này không thể khôi phục.`)) return;
             del.delete(key);
             hid.delete(key);
@@ -2198,6 +2279,46 @@ function delBar(el) {
         r.append(t, actions);
         box.append(r);
     };
+    const spGroups = getSpeciesByDrawingLayer();
+    if (spGroups.length) {
+        const spBox = document.createElement('div');
+        spBox.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px;margin-bottom:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px';
+        const spLbl = document.createElement('span');
+        spLbl.textContent = 'Xóa chủng loại theo lớp:';
+        spLbl.style.cssText = 'font-weight:600;color:#991b1b;font-size:12px';
+        const selLayer = document.createElement('select');
+        selLayer.style.cssText = 'padding:4px 8px;border:1px solid #fca5a5;border-radius:6px;font-size:12px;background:#fff';
+        spGroups.forEach(g => {
+            const o = document.createElement('option'); o.value = g.id; o.textContent = `${g.label} (${g.items.length} loại)`; selLayer.append(o);
+        });
+        const selSpecies = document.createElement('select');
+        selSpecies.style.cssText = 'padding:4px 8px;border:1px solid #fca5a5;border-radius:6px;font-size:12px;background:#fff;max-width:260px';
+        const fillSpecies = () => {
+            selSpecies.innerHTML = '';
+            const grp = spGroups.find(g => g.id === selLayer.value) || spGroups[0];
+            (grp?.items || []).forEach(it => {
+                const o = document.createElement('option'); o.value = it.key; o.textContent = `${it.name} (${it.count})`; o.dataset.label = `${grp.label} · ${it.name} (${it.count})`; selSpecies.append(o);
+            });
+        };
+        selLayer.onchange = fillSpecies;
+        fillSpecies();
+        const btnSoft = document.createElement('button');
+        btnSoft.type = 'button'; btnSoft.textContent = 'Xóa tạm';
+        btnSoft.style.cssText = 'padding:4px 10px;border-radius:6px;border:1px solid #f87171;background:#fff;color:#b91c1c;font-size:12px;font-weight:600;cursor:pointer';
+        btnSoft.onclick = () => {
+            const opt = selSpecies.selectedOptions[0];
+            if (opt) deleteSpeciesFromLayer(opt.value, opt.dataset.label || opt.textContent, false);
+        };
+        const btnPerm = document.createElement('button');
+        btnPerm.type = 'button'; btnPerm.textContent = 'Xóa vĩnh viễn';
+        btnPerm.style.cssText = 'padding:4px 10px;border-radius:6px;border:none;background:#dc2626;color:#fff;font-size:12px;font-weight:600;cursor:pointer';
+        btnPerm.onclick = () => {
+            const opt = selSpecies.selectedOptions[0];
+            if (opt) deleteSpeciesFromLayer(opt.value, opt.dataset.label || opt.textContent, true);
+        };
+        spBox.append(spLbl, selLayer, selSpecies, btnSoft, btnPerm);
+        box.append(spBox);
+    }
     row('p:XR', 'Cây XR (cây, bồn, cây bụi)', true);
     if (!isMapLayerRemoved('p:XR')) {
         Object.entries(window.TREES).forEach(([n, v]) => row('t:' + n, `${n}: ${v.length}`));
@@ -2259,6 +2380,7 @@ function loadTreeStatusBase() {
 function refreshTreeStatusVisuals() {
     try { (window._treeMarkerRefreshers || []).forEach(fn => fn()); } catch (e) {}
     updateTreeLegendStats();
+    if (typeof state !== 'undefined' && state.activeTab === 'tree_reports') { const v = document.getElementById('appView'); if (v && typeof renderTreeReportsView === 'function') renderTreeReportsView(v); }
 }
 function applySyncedTreeStatus(nextTree, mergedTree, changed) {
     TREE_STATUS_MAP = nextTree && typeof nextTree === 'object' ? nextTree : {};
@@ -2432,20 +2554,35 @@ function updateTreeLegendStats() {
     const planted = list.reduce((acc, [id]) => acc + (getTreeStatus(id) === 'planted' ? 1 : 0), 0);
     if (sumEl) sumEl.textContent = `Chú thích màu cây · Đã trồng: ${planted} / ${total} (${total ? Math.round(planted * 100 / total) : 0}%)`;
     if (bodyEl) {
-        const byName = {};
+        const byLayer = {};
         list.forEach(([id, name, color]) => {
-            if (!byName[name]) byName[name] = { count: 0, planted: 0, color };
-            byName[name].count++;
-            if (getTreeStatus(id) === 'planted') byName[name].planted++;
+            const info = speciesKeyFromTreeId(id) || { key: '', layer: 'Khác', name };
+            const lName = info.layer;
+            if (!byLayer[lName]) byLayer[lName] = {};
+            if (!byLayer[lName][info.key || name]) byLayer[lName][info.key || name] = { key: info.key, name, count: 0, planted: 0, color };
+            byLayer[lName][info.key || name].count++;
+            if (getTreeStatus(id) === 'planted') byLayer[lName][info.key || name].planted++;
         });
-        bodyEl.innerHTML = Object.entries(byName).map(([name, info]) => {
-            const meta = getTreeIconMeta(name, info.color);
-            return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px">
-                <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${meta.color};border:1px solid #334155"></span>
-                <span>${meta.emoji} ${escapeHtml(name)}</span>
-                <strong style="color:#15803d">${info.planted}/${info.count}</strong>
-            </span>`;
-        }).join('') || '<span style="font-size:12px;color:#64748b">Không có lớp cây lớn nào đang hiển thị.</span>';
+        const html = Object.entries(byLayer).map(([lName, items]) => {
+            const badges = Object.values(items).map(sp => {
+                const meta = getTreeIconMeta(sp.name, sp.color);
+                const delBtn = (isMapAdmin() && sp.key) ? `<button type="button" data-sp-del="${escapeHtml(sp.key)}" data-sp-label="${escapeHtml(lName + ' · ' + sp.name + ' (' + sp.count + ')')}" title="Xóa chủng loại này khỏi lớp ${escapeHtml(lName)}" style="margin-left:2px;border:none;background:transparent;color:#dc2626;font-weight:700;cursor:pointer;padding:0 2px;line-height:1">×</button>` : '';
+                return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px">
+                    <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${meta.color};border:1px solid #334155"></span>
+                    <span>${meta.emoji} ${escapeHtml(sp.name)}</span>
+                    <strong style="color:#15803d">${sp.planted}/${sp.count}</strong>${delBtn}
+                </span>`;
+            }).join('');
+            return `<div style="width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:3px"><span style="font-size:11px;font-weight:700;color:#475569;min-width:95px">${escapeHtml(lName)}:</span>${badges}</div>`;
+        }).join('');
+        bodyEl.innerHTML = html || '<span style="font-size:12px;color:#64748b">Không có lớp cây lớn nào đang hiển thị.</span>';
+        bodyEl.querySelectorAll('button[data-sp-del]').forEach(btn => {
+            btn.onclick = ev => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                deleteSpeciesFromLayer(btn.dataset.spDel, btn.dataset.spLabel, false);
+            };
+        });
     }
 }
 function renderTreeLegend(el) {
@@ -2837,7 +2974,7 @@ async function showTrees() {
       renderRoleSwitcher();
       renderNav();
       renderHero();
-      document.getElementById('heroBanner').style.display = ['fleet', 'reports', 'map'].includes(state.activeTab) ? 'none' : '';
+      document.getElementById('heroBanner').style.display = ['fleet', 'reports', 'map', 'tree_reports'].includes(state.activeTab) ? 'none' : '';
       updateNotifBadge();
 
       const view = document.getElementById('appView');
@@ -2851,6 +2988,7 @@ async function showTrees() {
       else if (tab === 'issues') renderIssuesView(view);
       else if (tab === 'reports') renderReportsView(view);
       else if (tab === 'map') renderMapView(view);
+      else if (tab === 'tree_reports') renderTreeReportsView(view);
 
       if (window.lucide) lucide.createIcons();
     }
@@ -2921,6 +3059,172 @@ async function showTrees() {
           <tbody>${rows.map(b => `<tr><td>${b.date.split('-').reverse().join('/')}</td><td>${escapeHtml(b.startTime)}–${escapeHtml(b.endTime)}</td><td>${escapeHtml(vehicleName(b))}</td><td>${escapeHtml(bookingProject(b))}</td><td>${escapeHtml(routeText(b))}</td><td>${escapeHtml(getUser(b.driverId)?.name || 'Chưa gán')}</td><td>${STATUS_VN[b.status] || ''}</td></tr>`).join('') || '<tr><td colspan="7">Không có chuyến trong khoảng này.</td></tr>'}</tbody></table></div></div></div>`;
       container.querySelectorAll('[data-rp]').forEach(el => el.addEventListener('change', () => { report[el.dataset.rp] = el.value; renderReportsView(container); }));
       document.getElementById('rpExport').addEventListener('click', exportReportCSV);
+    }
+
+    // --- BÁO CÁO CÂY XANH (Dự án · Chủng loại · Đã trồng / Chưa trồng) ---
+    let treeReportFilter = { project: '', species: '', status: '' };
+    function collectTreeReportData() {
+      const rows = [];
+      const addGroup = (projectId, projectName, prefix, dict) => {
+        if (!dict || isMapLayerRemoved(projectId)) return;
+        const keyPrefix = projectId === 'p:XR' ? 't:' : projectId === 'p:DAILO' ? 'dl:' : projectId === 'p:APEC' ? 'a:' : 'm:';
+        Object.entries(dict).forEach(([species, pts]) => {
+          if (isMapLayerRemoved(keyPrefix + species)) return;
+          const total = Array.isArray(pts) ? pts.length : 0;
+          let planted = 0;
+          for (let i = 0; i < total; i++) {
+            if (getTreeStatus(`${prefix}:${species}:${i}`) === 'planted') planted++;
+          }
+          rows.push({
+            projectId,
+            project: projectName,
+            species,
+            total,
+            planted,
+            unplanted: total - planted
+          });
+        });
+      };
+      addGroup('p:XR', 'Cây XR', 'xr', window.TREES);
+      addGroup('p:DAILO', 'Đại Lộ (DXF)', 'dailo', (typeof DAI_LO_DATA === 'object' && DAI_LO_DATA) ? DAI_LO_DATA.trees : null);
+      addGroup('p:APEC', 'Đại lộ APEC', 'apec', (typeof APEC === 'object') ? APEC : null);
+      addGroup('p:MSB', 'Miếu Sân Bay', 'msb', (typeof MSB === 'object') ? MSB : null);
+      return rows;
+    }
+    function exportTreeReportCSV(rows) {
+      const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const data = [
+        ['Dự án', 'Chủng loại cây xanh', 'Tổng số', 'Đã trồng', 'Chưa trồng', 'Tỷ lệ hoàn thành (%)'],
+        ...rows.map(r => [r.project, r.species, r.total, r.planted, r.unplanted, r.total ? (r.planted * 100 / r.total).toFixed(1) : '0.0'])
+      ];
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+      a.download = `bao-cao-cay-xanh_${todayISO()}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    function renderTreeReportsView(container) {
+      const allRows = collectTreeReportData();
+      const projects = [...new Set(allRows.map(r => r.project))];
+      if (treeReportFilter.project && !projects.includes(treeReportFilter.project)) treeReportFilter.project = '';
+      const speciesList = [...new Set(allRows.filter(r => !treeReportFilter.project || r.project === treeReportFilter.project).map(r => r.species))].sort((a, b) => a.localeCompare(b, 'vi'));
+      if (treeReportFilter.species && !speciesList.includes(treeReportFilter.species)) treeReportFilter.species = '';
+
+      const filtered = allRows.filter(r => {
+        if (treeReportFilter.project && r.project !== treeReportFilter.project) return false;
+        if (treeReportFilter.species && r.species !== treeReportFilter.species) return false;
+        if (treeReportFilter.status === 'planted' && r.planted === 0) return false;
+        if (treeReportFilter.status === 'unplanted' && r.unplanted === 0) return false;
+        return true;
+      });
+
+      const byProjectMap = {};
+      allRows.filter(r => !treeReportFilter.project || r.project === treeReportFilter.project).forEach(r => {
+        if (!byProjectMap[r.project]) byProjectMap[r.project] = { project: r.project, speciesCount: 0, total: 0, planted: 0, unplanted: 0 };
+        byProjectMap[r.project].speciesCount++;
+        byProjectMap[r.project].total += r.total;
+        byProjectMap[r.project].planted += r.planted;
+        byProjectMap[r.project].unplanted += r.unplanted;
+      });
+      const byProject = Object.values(byProjectMap);
+
+      const tot = filtered.reduce((s, r) => s + r.total, 0);
+      const pl = filtered.reduce((s, r) => s + r.planted, 0);
+      const un = tot - pl;
+      const pct = v => (tot > 0 ? (v * 100 / tot).toFixed(1) : '0.0');
+      const num = n => n.toLocaleString('vi-VN');
+      const bar = (p, t) => {
+        const w = t > 0 ? Math.min(100, Math.round(p * 1000 / t) / 10) : 0;
+        return `<div style="display:flex;align-items:center;gap:8px;min-width:120px"><div style="flex:1;height:8px;border-radius:999px;background:#e2e8f0;overflow:hidden"><div style="width:${w}%;height:100%;background:#16a34a"></div></div><span style="font-size:12px;font-weight:600;color:#15803d;min-width:42px;text-align:right">${w.toFixed(1)}%</span></div>`;
+      };
+
+      container.innerHTML = `<div class="bk">
+        <div class="bk-card">
+          <div class="bk-head">
+            <h3>Báo cáo cây xanh</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="trSyncBtn" class="bk-btn" style="background:#f1f5f9;color:#0f172a;border:1px solid #cbd5e1">Làm mới số liệu</button>
+              <button type="button" id="trExportBtn" class="bk-btn">Xuất Excel (CSV)</button>
+            </div>
+          </div>
+          <div class="bk-grid" style="margin-top:12px">
+            <label>Dự án / Lớp bản vẽ
+              <select data-tr="project">
+                <option value="">Tất cả dự án</option>
+                ${projects.map(p => `<option value="${escapeHtml(p)}" ${p === treeReportFilter.project ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('')}
+              </select>
+            </label>
+            <label>Loại cây xanh
+              <select data-tr="species">
+                <option value="">Tất cả chủng loại (${speciesList.length})</option>
+                ${speciesList.map(s => `<option value="${escapeHtml(s)}" ${s === treeReportFilter.species ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+              </select>
+            </label>
+            <label>Tình trạng
+              <select data-tr="status">
+                <option value="" ${!treeReportFilter.status ? 'selected' : ''}>Tất cả tình trạng</option>
+                <option value="planted" ${treeReportFilter.status === 'planted' ? 'selected' : ''}>Có cây đã trồng</option>
+                <option value="unplanted" ${treeReportFilter.status === 'unplanted' ? 'selected' : ''}>Còn cây chưa trồng</option>
+              </select>
+            </label>
+          </div>
+          <div class="bk-stats" style="margin-top:14px">
+            <div class="bk-stat"><small>Tổng số cây</small>${num(tot)}</div>
+            <div class="bk-stat ok"><small>Đã trồng</small>${num(pl)}</div>
+            <div class="bk-stat wait"><small>Chưa trồng</small>${num(un)}</div>
+            <div class="bk-stat"><small>Tỷ lệ hoàn thành</small>${pct(pl)}%</div>
+          </div>
+        </div>
+
+        <div class="bk-card">
+          <h3>Tổng hợp theo Dự án</h3>
+          <div class="bk-wrap">
+            <table class="bk-rep">
+              <thead><tr><th>Dự án</th><th>Số chủng loại</th><th>Tổng cây</th><th>Đã trồng</th><th>Chưa trồng</th><th>Tiến độ</th></tr></thead>
+              <tbody>
+                ${byProject.map(g => `<tr>
+                  <td style="font-weight:600">${escapeHtml(g.project)}</td>
+                  <td>${num(g.speciesCount)}</td>
+                  <td>${num(g.total)}</td>
+                  <td style="color:#15803d;font-weight:700">${num(g.planted)}</td>
+                  <td style="color:#b45309;font-weight:600">${num(g.unplanted)}</td>
+                  <td>${bar(g.planted, g.total)}</td>
+                </tr>`).join('') || '<tr><td colspan="6">Không có dữ liệu cây xanh.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bk-card">
+          <h3>Chi tiết theo Dự án &amp; Cây xanh (${filtered.length} dòng)</h3>
+          <div class="bk-wrap">
+            <table class="bk-rep">
+              <thead><tr><th>Dự án</th><th>Cây xanh (chủng loại)</th><th>Tổng số</th><th>Đã trồng</th><th>Chưa trồng</th><th>Tỷ lệ</th></tr></thead>
+              <tbody>
+                ${filtered.map(r => {
+                  const meta = (typeof getTreeIconMeta === 'function') ? getTreeIconMeta(r.species) : { emoji: '' };
+                  return `<tr>
+                    <td>${escapeHtml(r.project)}</td>
+                    <td style="font-weight:500">${meta.emoji ? meta.emoji + ' ' : ''}${escapeHtml(r.species)}</td>
+                    <td>${num(r.total)}</td>
+                    <td style="color:#15803d;font-weight:700">${num(r.planted)}</td>
+                    <td style="color:#b45309;font-weight:600">${num(r.unplanted)}</td>
+                    <td>${bar(r.planted, r.total)}</td>
+                  </tr>`;
+                }).join('') || '<tr><td colspan="6">Không có chủng loại cây phù hợp bộ lọc.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>`;
+
+      container.querySelectorAll('[data-tr]').forEach(el => el.addEventListener('change', () => {
+        treeReportFilter[el.dataset.tr] = el.value;
+        if (el.dataset.tr === 'project') treeReportFilter.species = '';
+        renderTreeReportsView(container);
+      }));
+      document.getElementById('trSyncBtn')?.addEventListener('click', () => renderTreeReportsView(container));
+      document.getElementById('trExportBtn')?.addEventListener('click', () => exportTreeReportCSV(filtered));
     }
 
     let fleetUI = {
