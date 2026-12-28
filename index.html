@@ -3070,7 +3070,7 @@ async function showTrees() {
                     title: `${n} (${planted ? 'Đã trồng' : 'Chưa trồng'})`,
                     icon: {
                         path: google.maps.SymbolPath.CIRCLE,
-                        scale: planted ? 5 : 3.8,
+                        scale: planted ? 10 : 7.6,
                         fillColor: meta.color,
                         fillOpacity: planted ? 1 : 0.75,
                         strokeColor: planted ? '#15803d' : '#0f172a',
@@ -3212,7 +3212,7 @@ async function showTrees() {
             const styleDot = (mk, color, status) => {
                 const planted = status === 'planted';
                 mk.setStyle({
-                    radius: planted ? 4.5 : 3.5,
+                    radius: planted ? 9 : 7,
                     fillColor: color,
                     fillOpacity: planted ? 1 : 0.72,
                     color: planted ? '#15803d' : '#0f172a',
@@ -3226,7 +3226,7 @@ async function showTrees() {
                 let lastStatus = getTreeStatus(tid);
                 const planted = lastStatus === 'planted';
                 const mk = L.circleMarker(p, {
-                    radius: planted ? 4.5 : 3.5,
+                    radius: planted ? 9 : 7,
                     fillColor: c,
                     fillOpacity: planted ? 1 : 0.72,
                     color: planted ? '#15803d' : '#0f172a',
