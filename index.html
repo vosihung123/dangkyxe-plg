@@ -1476,7 +1476,8 @@ svg.leaflet-image-layer.leaflet-interactive path {
           }
           const needPut = !remote || !same(merged, remote) || !remoteTree || !same(mergedTree, remoteTree) || !remoteNames || !same(mergedNames, remoteNames);
           if (needPut) {
-            const body = JSON.stringify({ ...merged, treeStatus: mergedTree, mapLayerNames: mergedNames, updatedAt: Date.now() });
+            const remoteLive = (data && isObj(data.liveLocations)) ? data.liveLocations : {};
+            const body = JSON.stringify({ ...merged, treeStatus: mergedTree, mapLayerNames: mergedNames, liveLocations: remoteLive, updatedAt: Date.now() });
             let put = await fetchWithRegionFallback('PUT', body, etag ? { 'if-match': etag } : {});
             // Trình duyệt chặn header if-match thì vẫn lưu được (dữ liệu đã gộp ở trên)
             if (!put.ok && !put.error.status && etag) put = await fetchWithRegionFallback('PUT', body);
@@ -2557,11 +2558,31 @@ function buildPolyPopupHTML(name, zone, m2, color) {
 window._geoLoc = window._geoLoc || { active: false, watchId: null, marker: null, circle: null, firstFix: true, info: null, lastPush: 0 };
 window._liveUsers = window._liveUsers || { timer: null, markers: {}, data: {}, info: null };
 const LIVE_LOC_COLORS = ['#ea580c', '#7c3aed', '#db2777', '#0d9488', '#ca8a04', '#dc2626', '#4f46e5'];
-const LIVE_LOC_TTL_MS = 120000;
-function getLocationsNodeUrl(userKey) {
-    const base = (typeof fbConfig !== 'undefined' && fbConfig.dbUrl ? fbConfig.dbUrl : DEFAULT_FIREBASE_URL).trim().replace(/\/+$/, '');
-    const node = ((typeof fbConfig !== 'undefined' && fbConfig.nodePath ? fbConfig.nodePath : 'plg_landscape_v3').trim().replace(/^\/+|\/+$/g, '')) + '_locations';
+const LIVE_LOC_TTL_MS = 300000;
+function getLocationsNodeUrl(userKey, overrideBase) {
+    const base = (overrideBase || (typeof fbConfig !== 'undefined' && fbConfig.dbUrl ? fbConfig.dbUrl : DEFAULT_FIREBASE_URL)).trim().replace(/\/+$/, '');
+    const node = ((typeof fbConfig !== 'undefined' && fbConfig.nodePath ? fbConfig.nodePath : 'plg_landscape_v3').trim().replace(/^\/+|\/+$/g, '')) + '/liveLocations';
     return userKey ? `${base}/${node}/${encodeURIComponent(userKey)}.json` : `${base}/${node}.json`;
+}
+async function fetchLocationsWithFallback(userKey, method, body, extraOpts) {
+    const primary = (typeof fbConfig !== 'undefined' && fbConfig.dbUrl ? fbConfig.dbUrl : DEFAULT_FIREBASE_URL).trim().replace(/\/+$/, '');
+    const urls = [primary];
+    if (typeof ALT_FIREBASE_URL_SG === 'string' && !urls.includes(ALT_FIREBASE_URL_SG)) urls.push(ALT_FIREBASE_URL_SG);
+    if (typeof DEFAULT_FIREBASE_URL === 'string' && !urls.includes(DEFAULT_FIREBASE_URL)) urls.push(DEFAULT_FIREBASE_URL);
+    let lastErr = null;
+    for (const base of urls) {
+        try {
+            const opts = { method, cache: 'no-store', ...(extraOpts || {}) };
+            if (body !== undefined) { opts.body = body; opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) }; }
+            const res = await fetch(getLocationsNodeUrl(userKey, base), opts);
+            if (res.ok) return { ok: true, res };
+            lastErr = { status: res.status, message: `HTTP ${res.status}` };
+            if (res.status === 401 || res.status === 403) return { ok: false, error: lastErr };
+        } catch (e) {
+            lastErr = { status: 0, message: e && e.message ? e.message : 'Lỗi mạng' };
+        }
+    }
+    return { ok: false, error: lastErr || { status: 0, message: 'Không thể kết nối Firebase' } };
 }
 function getLocationUserKey() {
     const u = (typeof getCurrentUser === 'function') ? getCurrentUser() : null;
@@ -2581,7 +2602,7 @@ async function pushMyLocationToFirebase(lat, lng, accuracy) {
     if (!key) return;
     const st = window._geoLoc;
     const now = Date.now();
-    if (now - (st.lastPush || 0) < 4000) return;
+    if (now - (st.lastPush || 0) < 3500) return;
     st.lastPush = now;
     const payload = JSON.stringify({
         key,
@@ -2593,17 +2614,25 @@ async function pushMyLocationToFirebase(lat, lng, accuracy) {
         accuracy: Math.max(1, Math.round(accuracy || 10)),
         updatedAt: now
     });
-    try {
-        await fetch(getLocationsNodeUrl(key), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: payload });
-    } catch (e) {}
+    const r = await fetchLocationsWithFallback(key, 'PUT', payload);
+    if (!r.ok) {
+        st.lastPush = 0;
+        const msg = r.error && (r.error.status === 401 || r.error.status === 403)
+            ? 'Không thể chia sẻ vị trí: Firebase đang chặn quyền ghi (401/403).'
+            : `Không gửi được vị trí lên Firebase (${r.error?.message || 'lỗi mạng'}).`;
+        if (!st._errShown) {
+            st._errShown = true;
+            if (typeof showToast === 'function') showToast(msg);
+        }
+    } else {
+        st._errShown = false;
+    }
 }
 function clearMyLocationFromFirebase(useKeepalive) {
     if (typeof fbConfig !== 'undefined' && !fbConfig.enabled) return;
     const key = getLocationUserKey();
     if (!key) return;
-    try {
-        fetch(getLocationsNodeUrl(key), { method: 'DELETE', keepalive: !!useKeepalive }).catch(() => {});
-    } catch (e) {}
+    fetchLocationsWithFallback(key, 'DELETE', undefined, { keepalive: !!useKeepalive }).catch(() => {});
 }
 window.addEventListener('pagehide', () => {
     if (window._geoLoc && window._geoLoc.active) clearMyLocationFromFirebase(true);
@@ -2648,10 +2677,19 @@ function stopAdminLiveLocations() {
     lv.markers = {};
     lv.data = {};
 }
-function updateLiveUsersBadge(count) {
+function updateLiveUsersBadge(count, names, errText) {
     const badge = document.getElementById('liveUsersBadge');
     if (!badge) return;
+    if (errText) {
+        badge.textContent = errText;
+        badge.title = errText;
+        badge.style.background = '#fef2f2';
+        badge.style.color = '#b91c1c';
+        badge.style.borderColor = '#fca5a5';
+        return;
+    }
     badge.textContent = count > 0 ? `Đang chia sẻ: ${count} user` : 'Đang chia sẻ: 0 user';
+    badge.title = (names && names.length) ? ('Đang bật vị trí: ' + names.join(', ')) : 'Chưa có user nào bật vị trí';
     badge.style.background = count > 0 ? '#ea580c' : '#fff7ed';
     badge.style.color = count > 0 ? '#fff' : '#c2410c';
     badge.style.borderColor = count > 0 ? '#ea580c' : '#fdba74';
@@ -2691,7 +2729,7 @@ function renderAdminLiveUsersOnMap(rawData) {
     }
     lv.data = active;
     const keys = Object.keys(active);
-    updateLiveUsersBadge(keys.length);
+    updateLiveUsersBadge(keys.length, keys.map(k => active[k].name || k));
     Object.keys(lv.markers).forEach(k => {
         if (!active[k]) {
             const m = lv.markers[k];
@@ -2749,10 +2787,13 @@ async function pollAdminLiveLocations() {
     if (!isMapAdmin()) { stopAdminLiveLocations(); return; }
     if (!document.getElementById('geoMap')?.isConnected) { stopAdminLiveLocations(); return; }
     if (typeof fbConfig !== 'undefined' && !fbConfig.enabled) return;
+    const r = await fetchLocationsWithFallback(null, 'GET');
+    if (!r.ok) {
+        updateLiveUsersBadge(0, [], `Lỗi vị trí (${r.error?.status || 'mạng'})`);
+        return;
+    }
     try {
-        const res = await fetch(getLocationsNodeUrl(null), { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
+        const data = await r.res.json();
         renderAdminLiveUsersOnMap(data);
     } catch (e) {}
 }
@@ -2826,6 +2867,8 @@ function toggleGeoLocation() {
     }
     st.active = true;
     st.firstFix = true;
+    st.lastPush = 0;
+    st._errShown = false;
     updateGeoLocateBtn('Đang tìm vị trí...', true);
     st.watchId = navigator.geolocation.watchPosition(
         pos => {
