@@ -2412,7 +2412,7 @@ function updateTreeLegendStats() {
     const list = window._activeTreeEntries || [];
     const total = list.length;
     const planted = list.reduce((acc, [id]) => acc + (getTreeStatus(id) === 'planted' ? 1 : 0), 0);
-    if (sumEl) sumEl.textContent = `Chú thích icon cây lớn · Đã trồng: ${planted} / ${total} (${total ? Math.round(planted * 100 / total) : 0}%)`;
+    if (sumEl) sumEl.textContent = `Chú thích màu cây · Đã trồng: ${planted} / ${total} (${total ? Math.round(planted * 100 / total) : 0}%)`;
     if (bodyEl) {
         const byName = {};
         list.forEach(([id, name, color]) => {
@@ -2499,14 +2499,14 @@ async function showTrees() {
                 const meta = getTreeIconMeta(n, color);
                 const planted = f.getProperty('status') === 'planted';
                 return {
-                    title: `${meta.emoji} ${n} (${planted ? 'Đã trồng' : 'Chưa trồng'})`,
+                    title: `${n} (${planted ? 'Đã trồng' : 'Chưa trồng'})`,
                     icon: {
-                        path: gmSvgPathForShape(meta.shape),
-                        scale: planted ? 0.72 : 0.62,
+                        path: google.maps.SymbolPath.CIRCLE,
+                        scale: planted ? 5 : 3.8,
                         fillColor: meta.color,
-                        fillOpacity: planted ? 1 : 0.6,
-                        strokeColor: planted ? '#15803d' : '#1e293b',
-                        strokeWeight: planted ? 1.8 : 0.9
+                        fillOpacity: planted ? 1 : 0.75,
+                        strokeColor: planted ? '#15803d' : '#0f172a',
+                        strokeWeight: planted ? 2 : 0.7
                     }
                 };
             };
@@ -2627,36 +2627,48 @@ async function showTrees() {
                 if (on) g.addTo(map);
                 layers[label] = g;
             }
-            ensureLeafletTreeMarkerClass();
-            const makeTreeMarker = (tid, n, color, zone, p, radius) => {
+            const styleDot = (mk, color, status) => {
+                const planted = status === 'planted';
+                mk.setStyle({
+                    radius: planted ? 4.5 : 3.5,
+                    fillColor: color,
+                    fillOpacity: planted ? 1 : 0.72,
+                    color: planted ? '#15803d' : '#0f172a',
+                    weight: planted ? 2 : 0.7
+                });
+            };
+            const makeTreeMarker = (tid, n, color, zone, p) => {
                 const meta = getTreeIconMeta(n, color);
-                window._activeTreeEntries.push([tid, n, meta.color]);
-                const mk = new L.TreeIconMarker(p, {
-                    radius: radius || 5.5,
-                    treeShape: meta.shape,
-                    treeColor: meta.color,
-                    treeStatus: getTreeStatus(tid)
+                const c = meta.color;
+                window._activeTreeEntries.push([tid, n, c]);
+                let lastStatus = getTreeStatus(tid);
+                const planted = lastStatus === 'planted';
+                const mk = L.circleMarker(p, {
+                    radius: planted ? 4.5 : 3.5,
+                    fillColor: c,
+                    fillOpacity: planted ? 1 : 0.72,
+                    color: planted ? '#15803d' : '#0f172a',
+                    weight: planted ? 2 : 0.7
                 });
                 mk.bindPopup(() => buildTreePopupHTML(tid, n, zone, p[0], p[1]), { maxWidth: 260 });
                 mk.on('popupopen', ev => {
                     const node = ev.popup.getElement();
                     bindTreePopupChecks(node, status => {
-                        mk.options.treeStatus = status;
-                        mk.redraw();
+                        lastStatus = status;
+                        styleDot(mk, c, status);
                     });
                 });
                 window._treeMarkerRefreshers.push(() => {
                     const st = getTreeStatus(tid);
-                    if (mk.options.treeStatus !== st) {
-                        mk.options.treeStatus = st;
-                        mk.redraw();
+                    if (lastStatus !== st) {
+                        lastStatus = st;
+                        styleDot(mk, c, st);
                     }
                 });
                 return mk;
             };
             for (const [n, v] of Object.entries(TREES)) {
-                const meta = getTreeIconMeta(n);
-                layers[`${meta.emoji} ${n} (${v.length})`] = L.layerGroup(v.map((p, idx) => makeTreeMarker(`xr:${n}:${idx}`, n, TREE_COLORS[n], 'XR', p, 5.5))).addTo(map);
+                layers[`${n} (${v.length})`] = L.layerGroup(v.map((p, idx) => makeTreeMarker(`xr:${n}:${idx}`, n, TREE_COLORS[n], 'XR', p))).addTo(map);
             }
             const ctl = L.control.layers(baseLayers, layers, { collapsed: true }).addTo(map);
             const ctlEl = el.querySelector('.leaflet-control-layers');
