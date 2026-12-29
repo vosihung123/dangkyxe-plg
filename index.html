@@ -2649,6 +2649,32 @@ function formatAreaSqm(m2) {
     const digits = val < 1000 ? 1 : 0;
     return val.toLocaleString('vi-VN', { minimumFractionDigits: digits, maximumFractionDigits: digits }) + ' m²';
 }
+// Mật độ cây bụi theo PYC_THI_CÔNG_DT973_P3.xlsx & bảng tham khảo bổ sung (cây/m²)
+const BED_DENSITY_BY_KEY = { s1: 9, s2: 16, s3: 16, s4: 9, s5: 12, s6: 16, s7: 16, s8: 9 };
+function getBedDensity(polyId, name) {
+    if (polyId) {
+        const m = String(polyId).match(/^poly:xr:([^:]+):/);
+        if (m && BED_DENSITY_BY_KEY[m[1]]) return BED_DENSITY_BY_KEY[m[1]];
+    }
+    const n = String(name || '').toLowerCase();
+    if (n.includes('chuối mỏ két')) return 9;
+    if (n.includes('chuối hoa cam')) return 16;
+    if (n.includes('chuối hoa đỏ')) return 16;
+    if (n.includes('chuối phượng hoàng')) return 9;
+    if (n.includes('náng') || n.includes('đại tướng quân')) return 12;
+    if (n.includes('nhất chi mai')) return 16;
+    if (n.includes('phúc lộc thọ')) return 16;
+    if (n.includes('hoa giấy')) return 9;
+    if (n.includes('cúc ngũ sắc')) return 16;
+    if (n.includes('dâm bụt')) return 16;
+    if (n.includes('dứa thái')) return 16;
+    if (n.includes('hồng lộc')) return 9;
+    if (n.includes('huỳnh liên')) return 16;
+    if (n.includes('lài tây')) return 16;
+    if (n.includes('mắt nai')) return 16;
+    if (n.includes('phong ba')) return 16;
+    return null;
+}
 function buildPolyPopupHTML(name, zone, m2, color, polyId) {
     const c = color || '#16a34a';
     const hasStatus = !!polyId;
@@ -2656,6 +2682,8 @@ function buildPolyPopupHTML(name, zone, m2, color, polyId) {
     const isP = st === 'planted', isU = !isP;
     const safeId = hasStatus ? escapeHtml(polyId) : '';
     const tm = hasStatus ? getTreeMeta(polyId) : null;
+    const density = getBedDensity(polyId, name);
+    const qty = density ? Math.round((Number(m2) || 0) * density) : null;
     return `<div style="min-width:210px;font-family:inherit;font-size:13px;line-height:1.4">
         <div style="display:flex;align-items:flex-start;gap:8px;margin-bottom:6px">
             <span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:${escapeHtml(c)};border:1px solid rgba(15,23,42,.25);flex-shrink:0;margin-top:2px"></span>
@@ -2665,7 +2693,8 @@ function buildPolyPopupHTML(name, zone, m2, color, polyId) {
             </div>
         </div>
         <div style="padding:6px 10px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;color:#14532d;font-weight:700">
-            Diện tích: ${escapeHtml(formatAreaSqm(m2))}
+            <div>Diện tích: ${escapeHtml(formatAreaSqm(m2))}</div>
+            ${qty !== null ? `<div style="margin-top:2px;font-size:12px;color:#166534">Số bầu: ${qty.toLocaleString('vi-VN')} bầu <span style="font-weight:500;color:#15803d">(mật độ ${density} cây/m²)</span></div>` : ''}
         </div>
         ${hasStatus ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;display:flex;flex-direction:column;gap:6px">
             <label style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;cursor:pointer;border:1px solid ${isP ? '#16a34a' : '#e2e8f0'};background:${isP ? '#dcfce7' : '#fff'};font-weight:${isP ? '700' : '500'};color:${isP ? '#14532d' : '#334155'}">
