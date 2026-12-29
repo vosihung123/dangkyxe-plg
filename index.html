@@ -2166,16 +2166,38 @@ function delBar(el) {
     const hideAllBtn = document.createElement('button');
     hideAllBtn.type = 'button';
     hideAllBtn.textContent = 'Ẩn tất cả lớp';
-    hideAllBtn.style.cssText = 'padding:6px 12px;border-radius:8px;background:#fff;color:#0f172a;border:1px solid #cbd5e1;font-weight:600';
+    hideAllBtn.style.cssText = 'padding:6px 12px;border-radius:8px;background:#fff;color:#0f172a;border:1px solid #cbd5e1;font-weight:600;cursor:pointer';
     hideAllBtn.onclick = () => {
         ['p:XR', 'p:DAILO', ...loadKmlLayers().map(l => 'k:' + l.id)].forEach(k => { if (!perm.has(k) && !del.has(k)) hid.add(k); });
+        Object.keys(window.TREES || {}).forEach(n => { const k = 't:' + n; if (!perm.has(k) && !del.has(k)) hid.add(k); });
+        (window.BED_LAYERS || []).forEach(([bk]) => { const k = 'b:' + bk; if (!perm.has(k) && !del.has(k)) hid.add(k); });
+        if (typeof DAI_LO_DATA === 'object' && DAI_LO_DATA) {
+            Object.keys(DAI_LO_DATA.trees || {}).forEach(n => { const k = 'dl:' + n; if (!perm.has(k) && !del.has(k)) hid.add(k); });
+            ['dl:veg', 'dl:lawn'].forEach(k => { if (!perm.has(k) && !del.has(k)) hid.add(k); });
+        }
+        saveSet('plg_map_hidden', hid);
+        reloadMap();
+    };
+    const showAllTreesBtn = document.createElement('button');
+    showAllTreesBtn.type = 'button';
+    showAllTreesBtn.textContent = 'Mở tất cả lớp cây';
+    showAllTreesBtn.style.cssText = 'padding:6px 12px;border-radius:8px;background:#ecfdf5;color:#065f46;border:1px solid #6ee7b7;font-weight:600;cursor:pointer';
+    showAllTreesBtn.onclick = () => {
+        ['p:XR', 'p:DAILO'].forEach(k => hid.delete(k));
+        Object.keys(window.TREES || {}).forEach(n => hid.delete('t:' + n));
+        (window.BED_LAYERS || []).forEach(([bk]) => hid.delete('b:' + bk));
+        if (typeof DAI_LO_DATA === 'object' && DAI_LO_DATA) {
+            Object.keys(DAI_LO_DATA.trees || {}).forEach(n => hid.delete('dl:' + n));
+            hid.delete('dl:veg');
+            hid.delete('dl:lawn');
+        }
         saveSet('plg_map_hidden', hid);
         reloadMap();
     };
     const showAllBtn = document.createElement('button');
     showAllBtn.type = 'button';
     showAllBtn.textContent = 'Hiện tất cả lớp';
-    showAllBtn.style.cssText = 'padding:6px 12px;border-radius:8px;background:#fff;color:#047857;border:1px solid #86efac;font-weight:600';
+    showAllBtn.style.cssText = 'padding:6px 12px;border-radius:8px;background:#fff;color:#047857;border:1px solid #86efac;font-weight:600;cursor:pointer';
     showAllBtn.onclick = () => {
         hid.clear();
         saveSet('plg_map_hidden', hid);
@@ -2234,6 +2256,15 @@ function delBar(el) {
         : 'padding:6px 12px;border-radius:8px;background:#fff;color:#0369a1;border:1px solid #7dd3fc;font-weight:600;cursor:pointer';
     locateBtn.onclick = () => toggleGeoLocation();
 
+    const measureBtn = document.createElement('button');
+    measureBtn.type = 'button';
+    measureBtn.id = 'measureDistBtn';
+    measureBtn.textContent = (window._measure && window._measure.active) ? 'Tắt đo' : 'Đo khoảng cách';
+    measureBtn.style.cssText = (window._measure && window._measure.active)
+        ? 'padding:6px 12px;border-radius:8px;background:#7c3aed;color:#fff;border:1px solid #7c3aed;font-weight:600;cursor:pointer'
+        : 'padding:6px 12px;border-radius:8px;background:#fff;color:#6d28d9;border:1px solid #c4b5fd;font-weight:600;cursor:pointer';
+    measureBtn.onclick = () => toggleMeasureMode();
+
     const statusFilter = document.createElement('select');
     statusFilter.id = 'treeStatusFilter';
     statusFilter.title = 'Lọc cây trên bản đồ theo tình trạng';
@@ -2253,9 +2284,9 @@ function delBar(el) {
         liveBadge.textContent = 'Đang chia sẻ: 0 user';
         liveBadge.style.cssText = 'padding:6px 12px;border-radius:8px;background:#fff7ed;color:#c2410c;border:1px solid #fdba74;font-weight:600;cursor:pointer;font-size:12px';
         liveBadge.onclick = () => focusLiveUsersOnMap();
-        quick.append(togglePanelBtn, statusFilter, locateBtn, liveBadge, kmlBtn, kmlInput, hideAllBtn, showAllBtn);
+        quick.append(togglePanelBtn, statusFilter, locateBtn, measureBtn, liveBadge, kmlBtn, kmlInput, hideAllBtn, showAllTreesBtn, showAllBtn);
     } else {
-        quick.append(togglePanelBtn, statusFilter, locateBtn, hideAllBtn, showAllBtn);
+        quick.append(togglePanelBtn, statusFilter, locateBtn, measureBtn, hideAllBtn, showAllTreesBtn, showAllBtn);
     }
     el.before(quick);
     if (!isMapAdmin()) return;
@@ -2618,9 +2649,14 @@ function formatAreaSqm(m2) {
     const digits = val < 1000 ? 1 : 0;
     return val.toLocaleString('vi-VN', { minimumFractionDigits: digits, maximumFractionDigits: digits }) + ' m²';
 }
-function buildPolyPopupHTML(name, zone, m2, color) {
+function buildPolyPopupHTML(name, zone, m2, color, polyId) {
     const c = color || '#16a34a';
-    return `<div style="min-width:190px;font-family:inherit;font-size:13px;line-height:1.4">
+    const hasStatus = !!polyId;
+    const st = hasStatus ? getTreeStatus(polyId) : 'unplanted';
+    const isP = st === 'planted', isU = !isP;
+    const safeId = hasStatus ? escapeHtml(polyId) : '';
+    const tm = hasStatus ? getTreeMeta(polyId) : null;
+    return `<div style="min-width:210px;font-family:inherit;font-size:13px;line-height:1.4">
         <div style="display:flex;align-items:flex-start;gap:8px;margin-bottom:6px">
             <span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:${escapeHtml(c)};border:1px solid rgba(15,23,42,.25);flex-shrink:0;margin-top:2px"></span>
             <div>
@@ -2631,7 +2667,44 @@ function buildPolyPopupHTML(name, zone, m2, color) {
         <div style="padding:6px 10px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;color:#14532d;font-weight:700">
             Diện tích: ${escapeHtml(formatAreaSqm(m2))}
         </div>
+        ${hasStatus ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;display:flex;flex-direction:column;gap:6px">
+            <label style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;cursor:pointer;border:1px solid ${isP ? '#16a34a' : '#e2e8f0'};background:${isP ? '#dcfce7' : '#fff'};font-weight:${isP ? '700' : '500'};color:${isP ? '#14532d' : '#334155'}">
+                <input type="checkbox" class="tree-chk-planted" data-tid="${safeId}" ${isP ? 'checked' : ''} style="width:15px;height:15px;accent-color:#16a34a">
+                <span>Đã trồng</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;cursor:pointer;border:1px solid ${isU ? '#d97706' : '#e2e8f0'};background:${isU ? '#fef3c7' : '#fff'};font-weight:${isU ? '700' : '500'};color:${isU ? '#78350f' : '#334155'}">
+                <input type="checkbox" class="tree-chk-unplanted" data-tid="${safeId}" ${isU ? 'checked' : ''} style="width:15px;height:15px;accent-color:#d97706">
+                <span>Chưa trồng</span>
+            </label>
+        </div>` : ''}
+        ${tm && tm.by ? `<div style="margin-top:6px;font-size:11px;color:#64748b;text-align:right">Cập nhật: <b>${escapeHtml(tm.by)}</b> · ${formatTreeMetaTime(tm.at)}</div>` : ''}
     </div>`;
+}
+function applyPolyStatusStyle(poly, baseColor, baseWeight, baseFillOpacity, status, isGmap) {
+    const planted = status === 'planted';
+    const flt = window._treeStatusFilter || 'all';
+    const visible = (flt === 'all') || (flt === 'planted' && planted) || (flt === 'unplanted' && !planted);
+    if (isGmap) {
+        poly.setOptions({
+            visible,
+            strokeColor: planted ? '#15803d' : baseColor,
+            strokeWeight: planted ? Math.max(2.2, baseWeight + 1.2) : baseWeight,
+            fillColor: baseColor,
+            fillOpacity: planted ? Math.min(0.75, baseFillOpacity + 0.2) : baseFillOpacity
+        });
+    } else {
+        if (!visible) {
+            poly.setStyle({ opacity: 0, fillOpacity: 0, weight: 0 });
+        } else {
+            poly.setStyle({
+                color: planted ? '#15803d' : baseColor,
+                weight: planted ? Math.max(2.2, baseWeight + 1.2) : baseWeight,
+                fillColor: baseColor,
+                opacity: 1,
+                fillOpacity: planted ? Math.min(0.75, baseFillOpacity + 0.2) : baseFillOpacity
+            });
+        }
+    }
 }
 window._geoLoc = window._geoLoc || { active: false, watchId: null, marker: null, circle: null, firstFix: true, info: null, lastPush: 0 };
 window._liveUsers = window._liveUsers || { timer: null, markers: {}, data: {}, info: null };
@@ -2967,6 +3040,127 @@ function toggleGeoLocation() {
         { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
     );
 }
+window._measure = window._measure || { active: false, pts: [], layers: [], info: null };
+function haversineMeters(lat1, lng1, lat2, lng2) {
+    const R = 6371000, rad = Math.PI / 180;
+    const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+function formatDistMeters(m) {
+    if (m >= 1000) return (m / 1000).toLocaleString('vi-VN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' km';
+    return m.toLocaleString('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' m';
+}
+function clearMeasureGraphics() {
+    const ms = window._measure;
+    if (!ms) return;
+    (ms.layers || []).forEach(o => {
+        try { if (typeof o.remove === 'function') o.remove(); else if (typeof o.setMap === 'function') o.setMap(null); } catch (e) {}
+    });
+    ms.layers = [];
+    if (ms.info) { try { ms.info.close(); } catch (e) {} }
+}
+function updateMeasureBtnUI() {
+    const btn = document.getElementById('measureDistBtn');
+    const active = !!(window._measure && window._measure.active);
+    if (btn) {
+        btn.textContent = active ? 'Tắt đo' : 'Đo khoảng cách';
+        btn.style.cssText = active
+            ? 'padding:6px 12px;border-radius:8px;background:#7c3aed;color:#fff;border:1px solid #7c3aed;font-weight:600;cursor:pointer'
+            : 'padding:6px 12px;border-radius:8px;background:#fff;color:#6d28d9;border:1px solid #c4b5fd;font-weight:600;cursor:pointer';
+    }
+    const mapEl = document.getElementById('geoMap');
+    if (mapEl) mapEl.style.cursor = active ? 'crosshair' : '';
+}
+function stopMeasureMode() {
+    const ms = window._measure || (window._measure = { active: false, pts: [], layers: [], info: null });
+    ms.active = false;
+    ms.pts = [];
+    clearMeasureGraphics();
+    updateMeasureBtnUI();
+}
+function toggleMeasureMode() {
+    const ms = window._measure || (window._measure = { active: false, pts: [], layers: [], info: null });
+    if (ms.active) {
+        stopMeasureMode();
+        return;
+    }
+    ms.active = true;
+    ms.pts = [];
+    clearMeasureGraphics();
+    updateMeasureBtnUI();
+    const tip = 'Chế độ đo: bấm chọn cây/điểm A, sau đó chọn cây/điểm B.';
+    if (typeof showToast === 'function') showToast(tip);
+}
+function handleMeasurePick(lat, lng, label) {
+    const ms = window._measure;
+    if (!ms || !ms.active) return false;
+    if (ms.pts.length >= 2) {
+        ms.pts = [];
+        clearMeasureGraphics();
+    }
+    const idx = ms.pts.length;
+    const pt = { lat, lng, label: label || (idx === 0 ? 'Điểm A' : 'Điểm B') };
+    ms.pts.push(pt);
+    const ptColor = idx === 0 ? '#7c3aed' : '#db2777';
+    const ptTag = idx === 0 ? 'A' : 'B';
+
+    if (window._mapEngine === 'leaflet' && window._leafletMap && window.L) {
+        const map = window._leafletMap;
+        const mk = L.circleMarker([lat, lng], { radius: 7, color: '#fff', weight: 2.5, fillColor: ptColor, fillOpacity: 1 })
+            .bindTooltip(ptTag, { permanent: true, direction: 'top', offset: [0, -6], className: 'user-loc-label' })
+            .addTo(map);
+        ms.layers.push(mk);
+        if (ms.pts.length === 1) {
+            if (typeof showToast === 'function') showToast(`Đã chọn A (${pt.label}). Bấm chọn cây/điểm B để đo.`);
+        } else {
+            const p1 = ms.pts[0], p2 = ms.pts[1];
+            const dist = haversineMeters(p1.lat, p1.lng, p2.lat, p2.lng);
+            const line = L.polyline([[p1.lat, p1.lng], [p2.lat, p2.lng]], { color: '#7c3aed', weight: 3, dashArray: '6, 6' }).addTo(map);
+            ms.layers.push(line);
+            const mid = [(p1.lat + p2.lat) / 2, (p1.lng + p2.lng) / 2];
+            const html = `<div style="min-width:190px;font-family:inherit;font-size:13px;line-height:1.45">
+                <div style="font-weight:700;color:#6d28d9;font-size:14px;margin-bottom:4px">📏 ${escapeHtml(formatDistMeters(dist))}</div>
+                <div style="font-size:12px;color:#334155"><b>A:</b> ${escapeHtml(p1.label)}</div>
+                <div style="font-size:12px;color:#334155"><b>B:</b> ${escapeHtml(p2.label)}</div>
+                <div style="font-size:11px;color:#64748b;margin-top:4px">Bấm 2 điểm mới để đo tiếp.</div>
+            </div>`;
+            const pop = L.popup({ closeButton: true, autoClose: false, closeOnClick: false }).setLatLng(mid).setContent(html).openOn(map);
+            ms.layers.push(pop);
+        }
+    } else if (window._mapEngine === 'gmap' && window._gmMap && window.google?.maps) {
+        const map = window._gmMap;
+        const mk = new google.maps.Marker({
+            position: { lat, lng }, map, zIndex: 9999,
+            label: { text: ptTag, color: '#fff', fontWeight: '700', fontSize: '11px' },
+            icon: { path: google.maps.SymbolPath.CIRCLE, scale: 9, fillColor: ptColor, fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 }
+        });
+        ms.layers.push(mk);
+        if (ms.pts.length === 1) {
+            if (typeof showToast === 'function') showToast(`Đã chọn A (${pt.label}). Bấm chọn cây/điểm B để đo.`);
+        } else {
+            const p1 = ms.pts[0], p2 = ms.pts[1];
+            const dist = haversineMeters(p1.lat, p1.lng, p2.lat, p2.lng);
+            const line = new google.maps.Polyline({
+                path: [{ lat: p1.lat, lng: p1.lng }, { lat: p2.lat, lng: p2.lng }],
+                strokeColor: '#7c3aed', strokeOpacity: 0.9, strokeWeight: 3, map
+            });
+            ms.layers.push(line);
+            const mid = { lat: (p1.lat + p2.lat) / 2, lng: (p1.lng + p2.lng) / 2 };
+            const html = `<div style="min-width:190px;font-family:inherit;font-size:13px;line-height:1.45">
+                <div style="font-weight:700;color:#6d28d9;font-size:14px;margin-bottom:4px">📏 ${escapeHtml(formatDistMeters(dist))}</div>
+                <div style="font-size:12px;color:#334155"><b>A:</b> ${escapeHtml(p1.label)}</div>
+                <div style="font-size:12px;color:#334155"><b>B:</b> ${escapeHtml(p2.label)}</div>
+                <div style="font-size:11px;color:#64748b;margin-top:4px">Bấm 2 điểm mới để đo tiếp.</div>
+            </div>`;
+            if (!ms.info) ms.info = new google.maps.InfoWindow();
+            ms.info.setContent(html);
+            ms.info.setPosition(mid);
+            ms.info.open(map);
+        }
+    }
+    return true;
+}
 function buildTreePopupHTML(id, name, zone, lat, lng) {
     const info = speciesKeyFromTreeId(id);
     const dispName = info ? info.name : name;
@@ -3090,6 +3284,7 @@ async function showTrees() {
     const BED_LAYERS = window.BED_LAYERS.filter(([k]) => xr && !isMapLayerRemoved('b:' + k) && !hid.has('b:' + k));
     stopGeoLocation(false);
     stopAdminLiveLocations();
+    stopMeasureMode();
     window._activeTreeEntries = []; window._treeMarkerRefreshers = [];
     delBar(el);
     renderTreeLegend(el);
@@ -3119,14 +3314,20 @@ async function showTrees() {
             const beds = {};
             for (const [k, label, color, on] of BED_LAYERS) {
                 const areaZone = getMapLayerName('p:XR', 'XR');
-                beds[k] = BEDS[k].map(g => {
+                beds[k] = BEDS[k].map((g, idx) => {
                     const ll = r => r.map(([lat, lng]) => ({ lat, lng }));
                     if (isPolyLayer(k)) {
-                        const poly = new google.maps.Polygon({ paths: g.map(ll), strokeColor: color, strokeWeight: 1, fillColor: color, fillOpacity: 0.5, clickable: true, map: on ? map : null });
+                        const pid = `poly:xr:${k}:${idx}`;
+                        const poly = new google.maps.Polygon({ paths: g.map(ll), strokeColor: color, strokeWeight: 1, fillColor: color, fillOpacity: 0.45, clickable: true, map: on ? map : null });
+                        applyPolyStatusStyle(poly, color, 1, 0.45, getTreeStatus(pid), true);
+                        window._treeMarkerRefreshers.push(() => applyPolyStatusStyle(poly, color, 1, 0.45, getTreeStatus(pid), true));
                         const m2 = geoPolyAreaSqm(g);
                         poly.addListener('click', e => {
                             if (window.activePlaceMode) { onMapClick(e.latLng.lat(), e.latLng.lng()); return; }
-                            gmInfo.setContent(buildPolyPopupHTML(getMapLayerName('b:' + k, label), areaZone, m2, color));
+                            const wrap = document.createElement('div');
+                            wrap.innerHTML = buildPolyPopupHTML(getMapLayerName('b:' + k, label), areaZone, m2, color, pid);
+                            bindTreePopupChecks(wrap, status => applyPolyStatusStyle(poly, color, 1, 0.45, status, true));
+                            gmInfo.setContent(wrap);
                             gmInfo.setPosition(e.latLng);
                             gmInfo.open(map);
                         });
@@ -3174,6 +3375,11 @@ async function showTrees() {
                 const f = e.feature, tid = f.getProperty('tid');
                 if (!tid) return;
                 const pos = e.latLng;
+                if (window._measure && window._measure.active) {
+                    const info = speciesKeyFromTreeId(tid);
+                    handleMeasurePick(pos.lat(), pos.lng(), info ? info.name : f.getProperty('n'));
+                    return;
+                }
                 const wrap = document.createElement('div');
                 wrap.innerHTML = buildTreePopupHTML(tid, f.getProperty('n'), f.getProperty('zone') || '', pos.lat(), pos.lng());
                 bindTreePopupChecks(wrap, status => f.setProperty('status', status));
@@ -3182,19 +3388,25 @@ async function showTrees() {
                 gmInfo.open(map);
             };
             map.data.setStyle(gmStyleFn);
-            map.addListener('click', e => onMapClick(e.latLng.lat(), e.latLng.lng()));
+            map.addListener('click', e => { if (window._measure && window._measure.active) handleMeasurePick(e.latLng.lat(), e.latLng.lng()); else onMapClick(e.latLng.lat(), e.latLng.lng()); });
             map.data.addListener('click', e => { if (window.activePlaceMode) onMapClick(e.latLng.lat(), e.latLng.lng()); else openGmTreePopup(e); });
             if (!isMapLayerRemoved('p:DAILO') && !hid.has('p:DAILO') && typeof DAI_LO_DATA === 'object' && DAI_LO_DATA) {
                 const ll = r => r.map(([lat, lng]) => ({ lat, lng }));
                 const dlZoneName = getMapLayerName('p:DAILO', 'Đại Lộ (DXF)');
                 if ((DAI_LO_DATA.lawn || []).length && !isMapLayerRemoved('dl:lawn') && !hid.has('dl:lawn')) {
-                    const objs = DAI_LO_DATA.lawn.map(r => {
+                    const objs = DAI_LO_DATA.lawn.map((r, idx) => {
                         r.forEach(([lat, lng]) => box.extend({ lat, lng }));
+                        const pid = `poly:dl:lawn:${idx}`;
                         const poly = new google.maps.Polygon({ paths: ll(r), strokeColor: '#22c55e', strokeWeight: 0.6, fillColor: '#86efac', fillOpacity: 0.42, clickable: true, map });
+                        applyPolyStatusStyle(poly, '#86efac', 0.8, 0.42, getTreeStatus(pid), true);
+                        window._treeMarkerRefreshers.push(() => applyPolyStatusStyle(poly, '#86efac', 0.8, 0.42, getTreeStatus(pid), true));
                         const m2 = geoPolyAreaSqm(r);
                         poly.addListener('click', e => {
                             if (window.activePlaceMode) { onMapClick(e.latLng.lat(), e.latLng.lng()); return; }
-                            gmInfo.setContent(buildPolyPopupHTML(getMapLayerName('dl:lawn', 'Đại Lộ · Thảm cỏ'), dlZoneName, m2, '#22c55e'));
+                            const wrap = document.createElement('div');
+                            wrap.innerHTML = buildPolyPopupHTML(getMapLayerName('dl:lawn', 'Đại Lộ · Thảm cỏ'), dlZoneName, m2, '#22c55e', pid);
+                            bindTreePopupChecks(wrap, status => applyPolyStatusStyle(poly, '#86efac', 0.8, 0.42, status, true));
+                            gmInfo.setContent(wrap);
                             gmInfo.setPosition(e.latLng);
                             gmInfo.open(map);
                         });
@@ -3203,13 +3415,19 @@ async function showTrees() {
                     addCheck(`${getMapLayerName('dl:lawn', 'Đại Lộ · Thảm cỏ')} (${DAI_LO_DATA.lawn.length})`, true, v => objs.forEach(o => o.setMap(v ? map : null)));
                 }
                 if ((DAI_LO_DATA.veg || []).length && !isMapLayerRemoved('dl:veg') && !hid.has('dl:veg')) {
-                    const objs = DAI_LO_DATA.veg.map(r => {
+                    const objs = DAI_LO_DATA.veg.map((r, idx) => {
                         r.forEach(([lat, lng]) => box.extend({ lat, lng }));
+                        const pid = `poly:dl:veg:${idx}`;
                         const poly = new google.maps.Polygon({ paths: ll(r), strokeColor: '#15803d', strokeWeight: 0.9, fillColor: '#22c55e', fillOpacity: 0.48, clickable: true, map });
+                        applyPolyStatusStyle(poly, '#22c55e', 0.9, 0.45, getTreeStatus(pid), true);
+                        window._treeMarkerRefreshers.push(() => applyPolyStatusStyle(poly, '#22c55e', 0.9, 0.45, getTreeStatus(pid), true));
                         const m2 = geoPolyAreaSqm(r);
                         poly.addListener('click', e => {
                             if (window.activePlaceMode) { onMapClick(e.latLng.lat(), e.latLng.lng()); return; }
-                            gmInfo.setContent(buildPolyPopupHTML(getMapLayerName('dl:veg', 'Đại Lộ · Bồn cây bụi'), dlZoneName, m2, '#15803d'));
+                            const wrap = document.createElement('div');
+                            wrap.innerHTML = buildPolyPopupHTML(getMapLayerName('dl:veg', 'Đại Lộ · Bồn cây bụi'), dlZoneName, m2, '#15803d', pid);
+                            bindTreePopupChecks(wrap, status => applyPolyStatusStyle(poly, '#22c55e', 0.9, 0.45, status, true));
+                            gmInfo.setContent(wrap);
                             gmInfo.setPosition(e.latLng);
                             gmInfo.open(map);
                         });
@@ -3286,15 +3504,21 @@ async function showTrees() {
             };
             const layers = {};
             for (const [k, label, color, on] of BED_LAYERS) {
-                const g = L.layerGroup(BEDS[k].map(r => {
+                const g = L.layerGroup(BEDS[k].map((r, idx) => {
                     if (isPolyLayer(k)) {
-                        const poly = L.polygon(r, { color, weight: 1, fillOpacity: 0.45 });
+                        const pid = `poly:xr:${k}:${idx}`;
+                        const poly = L.polygon(r, { color, weight: 1, fillColor: color, fillOpacity: 0.45 });
+                        applyPolyStatusStyle(poly, color, 1, 0.45, getTreeStatus(pid), false);
+                        window._treeMarkerRefreshers.push(() => applyPolyStatusStyle(poly, color, 1, 0.45, getTreeStatus(pid), false));
                         const m2 = geoPolyAreaSqm(r);
                         poly.bindPopup(() => {
                             const dispName = getMapLayerName('b:' + k, label);
                             const zoneName = getMapLayerName('p:XR', 'XR');
-                            return buildPolyPopupHTML(dispName, zoneName, m2, color);
+                            return buildPolyPopupHTML(dispName, zoneName, m2, color, pid);
                         }, { maxWidth: 260 });
+                        poly.on('popupopen', ev => {
+                            bindTreePopupChecks(ev.popup.getElement(), status => applyPolyStatusStyle(poly, color, 1, 0.45, status, false));
+                        });
                         return poly;
                     }
                     return L.polyline(r, { color, weight: 1, interactive: false });
@@ -3335,7 +3559,16 @@ async function showTrees() {
                 });
                 styleDot(mk, c, lastStatus);
                 mk.bindPopup(() => buildTreePopupHTML(tid, n, zone, p[0], p[1]), { maxWidth: 260 });
+                mk.on('click', ev => {
+                    if (window._measure && window._measure.active) {
+                        L.DomEvent.stop(ev);
+                        mk.closePopup();
+                        const info = speciesKeyFromTreeId(tid);
+                        handleMeasurePick(p[0], p[1], info ? info.name : n);
+                    }
+                });
                 mk.on('popupopen', ev => {
+                    if (window._measure && window._measure.active) { mk.closePopup(); return; }
                     const node = ev.popup.getElement();
                     bindTreePopupChecks(node, status => {
                         lastStatus = status;
@@ -3358,7 +3591,7 @@ async function showTrees() {
             const ctlEl = el.querySelector('.leaflet-control-layers');
             if (ctlEl && isMapLayerPanelHidden()) ctlEl.style.display = 'none';
             const clickCbs = [];
-            map.on('click', e => clickCbs.forEach(fn => fn(e.latlng.lat, e.latlng.lng)));
+            map.on('click', e => { if (window._measure && window._measure.active) handleMeasurePick(e.latlng.lat, e.latlng.lng); else clickCbs.forEach(fn => fn(e.latlng.lat, e.latlng.lng)); });
             const kmlVis = loadKmlLayers().filter(l => !isMapLayerRemoved('k:' + l.id) && !hid.has('k:' + l.id));
             let kmlFitPts = [];
             const kmlAllPts = [];
@@ -3384,18 +3617,28 @@ async function showTrees() {
             let dailoBounds = [];
             if (!isMapLayerRemoved('p:DAILO') && !hid.has('p:DAILO') && typeof DAI_LO_DATA === 'object' && DAI_LO_DATA) {
                 if ((DAI_LO_DATA.lawn || []).length && !isMapLayerRemoved('dl:lawn') && !hid.has('dl:lawn')) {
-                    const g = L.layerGroup(DAI_LO_DATA.lawn.map(r => {
+                    const g = L.layerGroup(DAI_LO_DATA.lawn.map((r, idx) => {
+                        const pid = `poly:dl:lawn:${idx}`;
                         const m2 = geoPolyAreaSqm(r);
-                        return L.polygon(r, { color: '#22c55e', weight: 0.6, fillColor: '#86efac', fillOpacity: 0.42, interactive: true })
-                            .bindPopup(() => buildPolyPopupHTML(getMapLayerName('dl:lawn', 'Đại Lộ · Thảm cỏ'), getMapLayerName('p:DAILO', 'Đại Lộ (DXF)'), m2, '#22c55e'), { maxWidth: 260 });
+                        const poly = L.polygon(r, { color: '#22c55e', weight: 0.8, fillColor: '#86efac', fillOpacity: 0.42, interactive: true });
+                        applyPolyStatusStyle(poly, '#86efac', 0.8, 0.42, getTreeStatus(pid), false);
+                        window._treeMarkerRefreshers.push(() => applyPolyStatusStyle(poly, '#86efac', 0.8, 0.42, getTreeStatus(pid), false));
+                        poly.bindPopup(() => buildPolyPopupHTML(getMapLayerName('dl:lawn', 'Đại Lộ · Thảm cỏ'), getMapLayerName('p:DAILO', 'Đại Lộ (DXF)'), m2, '#22c55e', pid), { maxWidth: 260 });
+                        poly.on('popupopen', ev => bindTreePopupChecks(ev.popup.getElement(), status => applyPolyStatusStyle(poly, '#86efac', 0.8, 0.42, status, false)));
+                        return poly;
                     })).addTo(map);
                     ctl.addOverlay(g, `${getMapLayerName('dl:lawn', 'Đại Lộ · Thảm cỏ')} (${DAI_LO_DATA.lawn.length})`);
                 }
                 if ((DAI_LO_DATA.veg || []).length && !isMapLayerRemoved('dl:veg') && !hid.has('dl:veg')) {
-                    const g = L.layerGroup(DAI_LO_DATA.veg.map(r => {
+                    const g = L.layerGroup(DAI_LO_DATA.veg.map((r, idx) => {
+                        const pid = `poly:dl:veg:${idx}`;
                         const m2 = geoPolyAreaSqm(r);
-                        return L.polygon(r, { color: '#15803d', weight: 0.9, fillColor: '#22c55e', fillOpacity: 0.48, interactive: true })
-                            .bindPopup(() => buildPolyPopupHTML(getMapLayerName('dl:veg', 'Đại Lộ · Bồn cây bụi'), getMapLayerName('p:DAILO', 'Đại Lộ (DXF)'), m2, '#15803d'), { maxWidth: 260 });
+                        const poly = L.polygon(r, { color: '#15803d', weight: 0.9, fillColor: '#22c55e', fillOpacity: 0.45, interactive: true });
+                        applyPolyStatusStyle(poly, '#22c55e', 0.9, 0.45, getTreeStatus(pid), false);
+                        window._treeMarkerRefreshers.push(() => applyPolyStatusStyle(poly, '#22c55e', 0.9, 0.45, getTreeStatus(pid), false));
+                        poly.bindPopup(() => buildPolyPopupHTML(getMapLayerName('dl:veg', 'Đại Lộ · Bồn cây bụi'), getMapLayerName('p:DAILO', 'Đại Lộ (DXF)'), m2, '#15803d', pid), { maxWidth: 260 });
+                        poly.on('popupopen', ev => bindTreePopupChecks(ev.popup.getElement(), status => applyPolyStatusStyle(poly, '#22c55e', 0.9, 0.45, status, false)));
+                        return poly;
                     })).addTo(map);
                     ctl.addOverlay(g, `${getMapLayerName('dl:veg', 'Đại Lộ · Bồn cây bụi')} (${DAI_LO_DATA.veg.length})`);
                 }
