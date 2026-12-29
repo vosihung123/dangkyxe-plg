@@ -1474,13 +1474,16 @@ svg.leaflet-image-layer.leaflet-interactive path {
             remoteNames = isObj(data.mapLayerNames) ? clone(data.mapLayerNames) : {};
             mergedNames = baseNames ? (merge3(baseNames, localNames, remoteNames) || {}) : { ...remoteNames, ...localNames };
           }
-          const needPut = !remote || !same(merged, remote) || !remoteTree || !same(mergedTree, remoteTree) || !remoteNames || !same(mergedNames, remoteNames);
+          const remoteLog = (data && isObj(data.treeLog)) ? data.treeLog : {};
+          const mergedLog = { ...remoteLog, ...loadTreeLog() };
+          const logChanged = Object.keys(mergedLog).some(k => !remoteLog[k]);
+          const needPut = logChanged || !remote || !same(merged, remote) || !remoteTree || !same(mergedTree, remoteTree) || !remoteNames || !same(mergedNames, remoteNames);
           if (needPut) {
             const remoteLive = (data && isObj(data.liveLocations)) ? data.liveLocations : {};
             const remoteMeta = (data && isObj(data.treeMeta)) ? data.treeMeta : {};
             const localMeta = (typeof loadTreeMeta === 'function') ? loadTreeMeta() : {};
             const mergedMeta = (typeof mergeTreeMeta === 'function') ? mergeTreeMeta(remoteMeta, localMeta) : { ...remoteMeta, ...localMeta };
-            const body = JSON.stringify({ ...merged, treeStatus: mergedTree, treeMeta: mergedMeta, mapLayerNames: mergedNames, liveLocations: remoteLive, updatedAt: Date.now() });
+            const body = JSON.stringify({ ...merged, treeStatus: mergedTree, treeMeta: mergedMeta, treeLog: mergedLog, mapLayerNames: mergedNames, liveLocations: remoteLive, updatedAt: Date.now() });
             let put = await fetchWithRegionFallback('PUT', body, etag ? { 'if-match': etag } : {});
             // Trình duyệt chặn header if-match thì vẫn lưu được (dữ liệu đã gộp ở trên)
             if (!put.ok && !put.error.status && etag) put = await fetchWithRegionFallback('PUT', body);
@@ -1499,10 +1502,11 @@ svg.leaflet-image-layer.leaflet-interactive path {
           const changed = !same(next, now);
           const treeChanged = !same(nextTree, nowTree);
           const namesChanged = !same(nextNames, nowNames);
-          fbDirty = !same(next, merged) || !same(nextTree, mergedTree) || !same(nextNames, mergedNames);
+          fbDirty = !same(next, merged) || !same(nextTree, mergedTree) || !same(nextNames, mergedNames) || Object.keys(loadTreeLog()).some(k => !mergedLog[k]);
           try { localStorage.setItem(BASE_KEY, JSON.stringify(merged)); } catch (e) {}
           if (typeof applySyncedTreeStatus === 'function') applySyncedTreeStatus(nextTree, mergedTree, treeChanged);
           if (typeof applySyncedTreeMeta === 'function') applySyncedTreeMeta((data && isObj(data.treeMeta)) ? data.treeMeta : {});
+          if (typeof applySyncedTreeLog === 'function') applySyncedTreeLog(remoteLog);
           if (typeof applySyncedMapLayerNames === 'function') applySyncedMapLayerNames(nextNames, mergedNames, namesChanged);
           SHARED_KEYS.forEach(k => { state[k] = keepRefs(state[k], next[k]); });
           if (!state.users.some(u => u.role === 'admin')) state.users.unshift(createInitialState().users[0]);
@@ -2462,6 +2466,35 @@ function applySyncedTreeStatus(nextTree, mergedTree, changed) {
 }
 var TREE_META_KEY = 'plg_tree_meta_v1';
 var TREE_META_MAP = null;
+// Nhật ký từng lần tick: chỉ thêm, không sửa/xóa
+var TREE_LOG_KEY = 'plg_tree_log_v1';
+var TREE_LOG_MAP = null;
+function loadTreeLog() {
+    if (!TREE_LOG_MAP) {
+        try { TREE_LOG_MAP = JSON.parse(localStorage.getItem(TREE_LOG_KEY) || '{}') || {}; }
+        catch (e) { TREE_LOG_MAP = {}; }
+    }
+    return TREE_LOG_MAP;
+}
+function saveTreeLog() {
+    try { localStorage.setItem(TREE_LOG_KEY, JSON.stringify(loadTreeLog())); } catch (e) { console.warn('Không lưu được nhật ký cây vào máy', e); }
+}
+function addTreeLog(treeId, by, status) {
+    const at = Date.now();
+    loadTreeLog()[`${at}_${Math.random().toString(36).slice(2, 8)}`] = { t: treeId, by, at, s: status === 'planted' ? 1 : 0 };
+    saveTreeLog();
+}
+function applySyncedTreeLog(remoteLog) {
+    const log = loadTreeLog();
+    let added = false;
+    Object.entries(remoteLog || {}).forEach(([k, v]) => { if (!log[k]) { log[k] = v; added = true; } });
+    if (!added) return;
+    saveTreeLog();
+    if (typeof state !== 'undefined' && state.activeTab === 'tree_reports') {
+        const v = document.getElementById('appView');
+        if (v && typeof renderTreeReportsView === 'function') renderTreeReportsView(v);
+    }
+}
 function loadTreeMeta() {
     if (!TREE_META_MAP) {
         try { TREE_META_MAP = JSON.parse(localStorage.getItem(TREE_META_KEY) || '{}') || {}; }
@@ -2482,8 +2515,14 @@ function mergeTreeMeta(remoteMeta, localMeta) {
     return out;
 }
 function applySyncedTreeMeta(remoteMeta) {
+    const before = JSON.stringify(loadTreeMeta());
     TREE_META_MAP = mergeTreeMeta(remoteMeta, loadTreeMeta());
-    try { localStorage.setItem(TREE_META_KEY, JSON.stringify(TREE_META_MAP)); } catch (e) {}
+    const after = JSON.stringify(TREE_META_MAP);
+    try { localStorage.setItem(TREE_META_KEY, after); } catch (e) {}
+    if (before !== after && typeof state !== 'undefined' && state.activeTab === 'tree_reports') {
+        const v = document.getElementById('appView');
+        if (v && typeof renderTreeReportsView === 'function') renderTreeReportsView(v);
+    }
 }
 function getTreeMeta(id) {
     return loadTreeMeta()[id] || null;
@@ -2511,6 +2550,7 @@ function getTreeStatus(id) {
 }
 function setTreeStatus(id, status) {
     const map = loadTreeStatus();
+    const wasPlanted = map[id] === 'planted';
     if (status === 'planted') map[id] = 'planted';
     else delete map[id];
     try { localStorage.setItem(TREE_STATUS_KEY, JSON.stringify(map)); } catch (e) {}
@@ -2518,6 +2558,8 @@ function setTreeStatus(id, status) {
     const u = (typeof getCurrentUser === 'function') ? getCurrentUser() : null;
     meta[id] = { by: (u && (u.name || u.username)) || 'Người dùng', at: Date.now(), status: status === 'planted' ? 'planted' : 'unplanted' };
     try { localStorage.setItem(TREE_META_KEY, JSON.stringify(meta)); } catch (e) {}
+    // Chỉ ghi nhật ký khi tình trạng thực sự thay đổi
+    if (wasPlanted !== (status === 'planted')) addTreeLog(id, meta[id].by, status);
     updateTreeLegendStats();
     if (typeof fbConfig !== 'undefined' && fbConfig.enabled && typeof scheduleSync === 'function') {
         fbDirty = true;
@@ -3844,7 +3886,7 @@ async function showTrees() {
     }
 
     // --- BÁO CÁO CÂY XANH (Dự án · Chủng loại · Đã trồng / Chưa trồng) ---
-    let treeReportFilter = { project: '', species: '', status: '' };
+    let treeReportFilter = { project: '', species: '', status: '', from: '', to: '', user: '' };
     function collectTreeReportData() {
       const rows = [];
       const addGroup = (projectId, projectName, prefix, dict) => {
@@ -3854,8 +3896,14 @@ async function showTrees() {
           if (isMapLayerRemoved(keyPrefix + species)) return;
           const total = Array.isArray(pts) ? pts.length : 0;
           let planted = 0;
+          const logs = [];
           for (let i = 0; i < total; i++) {
-            if (getTreeStatus(`${prefix}:${species}:${i}`) === 'planted') planted++;
+            const id = `${prefix}:${species}:${i}`;
+            const isPlanted = getTreeStatus(id) === 'planted';
+            if (isPlanted) planted++;
+            const m = getTreeMeta(id);
+            // Cây đã trồng nhưng không có nhật ký (dữ liệu cũ) vẫn được liệt kê để khớp tổng số
+            if ((m && m.at) || isPlanted) logs.push({ at: (m && m.at) || 0, by: (m && m.by) || 'Không rõ', planted: isPlanted });
           }
           rows.push({
             projectId,
@@ -3863,7 +3911,8 @@ async function showTrees() {
             species: getMapLayerName(keyPrefix + species, species),
             total,
             planted,
-            unplanted: total - planted
+            unplanted: total - planted,
+            logs
           });
         });
       };
@@ -3880,6 +3929,83 @@ async function showTrees() {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
       a.download = `bao-cao-cay-xanh_${todayISO()}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    const treeLogDay = ts => {
+      if (!ts) return '';
+      const d = new Date(ts);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+    const treeLogDayLabel = day => day ? day.split('-').reverse().join('/') : 'Không rõ ngày';
+    // Gom lượt cập nhật theo Ngày + Người cập nhật
+    function collectTreeUpdateRows(rows) {
+      const f = treeReportFilter;
+      const groups = {};
+      rows.forEach(r => r.logs.forEach(l => {
+        const day = treeLogDay(l.at);
+        if (f.user && l.by !== f.user) return;
+        if ((f.from || f.to) && !day) return;
+        if (f.from && day < f.from) return;
+        if (f.to && day > f.to) return;
+        if (f.status && (f.status === 'planted') !== l.planted) return;
+        const key = JSON.stringify([day, l.by]);
+        const g = groups[key] || (groups[key] = { day, by: l.by, planted: 0, unplanted: 0, last: 0, detail: {} });
+        if (l.planted) g.planted++; else g.unplanted++;
+        g.last = Math.max(g.last, l.at);
+        const name = `${r.project} · ${r.species}`;
+        const d = g.detail[name] || (g.detail[name] = { project: r.project, species: r.species, planted: 0, unplanted: 0 });
+        if (l.planted) d.planted++; else d.unplanted++;
+      }));
+      return Object.values(groups).sort((a, b) => b.day.localeCompare(a.day) || a.by.localeCompare(b.by, 'vi'));
+    }
+    function exportTreeUpdateCSV(groups) {
+      const cell = v => {
+        let t = String(v ?? '');
+        if (/^[=+\-@]/.test(t)) t = "'" + t;
+        return `"${t.replace(/"/g, '""')}"`;
+      };
+      const data = [['Ngày', 'Người cập nhật', 'Dự án', 'Chủng loại cây xanh', 'Đã trồng', 'Chuyển về chưa trồng']];
+      groups.forEach(g => Object.values(g.detail).forEach(d => data.push([treeLogDayLabel(g.day), g.by, d.project, d.species, d.planted, d.unplanted])));
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+      a.download = `cap-nhat-cay-xanh_${todayISO()}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    const TREE_LOG_LIMIT = 300;
+    function collectTreeLogRows() {
+      const f = treeReportFilter;
+      return Object.values(loadTreeLog()).map(l => {
+        const parts = String(l.t).split(':');
+        const poly = parts[0] === 'poly';
+        const zone = poly ? parts[1] : parts[0];
+        const projectId = zone === 'xr' ? 'p:XR' : 'p:DAILO';
+        const project = getMapLayerName(projectId, zone === 'xr' ? 'Cây XR' : 'Đại Lộ (DXF)');
+        const raw = parts[parts.length - 2];
+        const species = poly
+          ? `Mảng/bồn: ${raw}`
+          : getMapLayerName((zone === 'xr' ? 't:' : 'dl:') + parts.slice(1, -1).join(':'), parts.slice(1, -1).join(':'));
+        return { at: l.at, by: l.by, planted: l.s === 1, project, species, no: Number(parts[parts.length - 1]) + 1 };
+      }).filter(r => {
+        const day = treeLogDay(r.at);
+        return (!f.project || r.project === f.project) && (!f.species || r.species === f.species)
+          && (!f.user || r.by === f.user) && (!f.from || day >= f.from) && (!f.to || day <= f.to)
+          && (!f.status || (f.status === 'planted') === r.planted);
+      }).sort((a, b) => b.at - a.at);
+    }
+    const treeLogTime = ts => `${treeLogDayLabel(treeLogDay(ts))} ${new Date(ts).toLocaleTimeString('vi-VN', { hour12: false })}`;
+    function exportTreeLogCSV(rows) {
+      const cell = v => {
+        let t = String(v ?? '');
+        if (/^[=+\-@]/.test(t)) t = "'" + t;
+        return `"${t.replace(/"/g, '""')}"`;
+      };
+      const data = [['Thời gian', 'Người cập nhật', 'Dự án', 'Chủng loại cây xanh', 'Cây số', 'Thao tác'],
+        ...rows.map(r => [treeLogTime(r.at), r.by, r.project, r.species, r.no, r.planted ? 'Đã trồng' : 'Chuyển về chưa trồng'])];
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+      a.download = `nhat-ky-tick-cay_${todayISO()}.csv`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
@@ -3907,6 +4033,29 @@ async function showTrees() {
         byProjectMap[r.project].unplanted += r.unplanted;
       });
       const byProject = Object.values(byProjectMap);
+
+      // Lọc theo Dự án / Loại cây; Ngày, Người và Tình trạng lọc trên từng lượt cập nhật
+      const scoped = allRows.filter(r => (!treeReportFilter.project || r.project === treeReportFilter.project) && (!treeReportFilter.species || r.species === treeReportFilter.species));
+      const userList = [...new Set(allRows.flatMap(r => r.logs.map(l => l.by)).concat(Object.values(loadTreeLog()).map(l => l.by)))].sort((a, b) => a.localeCompare(b, 'vi'));
+      if (treeReportFilter.user && !userList.includes(treeReportFilter.user)) treeReportFilter.user = '';
+      const updates = collectTreeUpdateRows(scoped);
+      const logRows = collectTreeLogRows();
+      const byUserMap = new Map();
+      updates.forEach(g => {
+        const u = byUserMap.get(g.by) || { by: g.by, days: 0, planted: 0, unplanted: 0, last: 0 };
+        if (g.day) u.days++;
+        u.planted += g.planted;
+        u.unplanted += g.unplanted;
+        u.last = Math.max(u.last, g.last);
+        byUserMap.set(g.by, u);
+      });
+      const byUser = [...byUserMap.values()].sort((a, b) => b.planted - a.planted);
+      const dayTotals = {};
+      updates.forEach(g => {
+        const t = dayTotals[g.day] || (dayTotals[g.day] = { planted: 0, unplanted: 0 });
+        t.planted += g.planted;
+        t.unplanted += g.unplanted;
+      });
 
       const tot = filtered.reduce((s, r) => s + r.total, 0);
       const pl = filtered.reduce((s, r) => s + r.planted, 0);
@@ -3976,6 +4125,84 @@ async function showTrees() {
         </div>
 
         <div class="bk-card">
+          <div class="bk-head">
+            <h3>Cập nhật theo ngày &amp; người cập nhật</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="trClearBtn" class="bk-btn" style="background:#f1f5f9;color:#0f172a;border:1px solid #cbd5e1">Xóa lọc ngày/người</button>
+              <button type="button" id="trUpdExportBtn" class="bk-btn">Xuất Excel (CSV)</button>
+            </div>
+          </div>
+          <div class="bk-grid" style="margin-top:12px">
+            <label>Từ ngày<input type="date" data-tr="from" value="${escapeHtml(treeReportFilter.from)}"></label>
+            <label>Đến ngày<input type="date" data-tr="to" value="${escapeHtml(treeReportFilter.to)}"></label>
+            <label class="full">Người cập nhật
+              <select data-tr="user">
+                <option value="">Tất cả người cập nhật (${userList.length})</option>
+                ${userList.map(n => `<option value="${escapeHtml(n)}" ${n === treeReportFilter.user ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+
+          <h3 style="margin-top:16px">Theo người cập nhật</h3>
+          <div class="bk-wrap">
+            <table class="bk-rep">
+              <thead><tr><th>Người cập nhật</th><th>Số ngày</th><th>Đã trồng</th><th>Chuyển về chưa trồng</th><th>Cập nhật gần nhất</th></tr></thead>
+              <tbody>
+                ${byUser.map(u => `<tr>
+                  <td style="font-weight:600">${escapeHtml(u.by)}</td>
+                  <td>${num(u.days)}</td>
+                  <td style="color:#15803d;font-weight:700">${num(u.planted)}</td>
+                  <td style="color:#b45309">${num(u.unplanted)}</td>
+                  <td>${u.last ? `${formatTreeMetaTime(u.last)}/${new Date(u.last).getFullYear()}` : '—'}</td>
+                </tr>`).join('') || '<tr><td colspan="5">Chưa có lượt cập nhật phù hợp bộ lọc.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+
+          <h3 style="margin-top:16px">Theo ngày</h3>
+          <div class="bk-wrap">
+            <table class="bk-rep">
+              <thead><tr><th>Người cập nhật</th><th>Chi tiết cây (dự án · chủng loại)</th><th>Đã trồng</th><th>Chuyển về chưa trồng</th></tr></thead>
+              <tbody>
+                ${updates.map((g, i) => `${i === 0 || updates[i - 1].day !== g.day ? `<tr style="background:#f1f5f9;font-weight:700">
+                  <td colspan="2">📅 ${treeLogDayLabel(g.day)}</td>
+                  <td style="color:#15803d">${num(dayTotals[g.day].planted)}</td>
+                  <td style="color:#b45309">${num(dayTotals[g.day].unplanted)}</td>
+                </tr>` : ''}<tr>
+                  <td style="font-weight:600;vertical-align:top">${escapeHtml(g.by)}</td>
+                  <td>${Object.values(g.detail).map(d => `${escapeHtml(d.project)} · ${escapeHtml(d.species)}: ${[d.planted ? `${num(d.planted)} trồng` : '', d.unplanted ? `${num(d.unplanted)} chuyển về` : ''].filter(Boolean).join(', ')}`).join('<br>')}</td>
+                  <td style="color:#15803d;font-weight:700;vertical-align:top">${num(g.planted)}</td>
+                  <td style="color:#b45309;vertical-align:top">${num(g.unplanted)}</td>
+                </tr>`).join('') || '<tr><td colspan="4">Chưa có lượt cập nhật phù hợp bộ lọc.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:12px;color:#64748b;margin:10px 0 0">Mỗi cây được tính theo lần cập nhật gần nhất.</p>
+        </div>
+
+        <div class="bk-card">
+          <div class="bk-head">
+            <h3>Nhật ký từng lần tick (${num(logRows.length)})</h3>
+            <button type="button" id="trLogExportBtn" class="bk-btn">Xuất Excel (CSV)</button>
+          </div>
+          <p style="font-size:12px;color:#64748b;margin:8px 0">Ghi từ khi áp dụng bản cập nhật này. Dùng chung bộ lọc ở trên.${logRows.length > TREE_LOG_LIMIT ? ` Đang hiện ${TREE_LOG_LIMIT} dòng mới nhất, file CSV có đủ.` : ''}</p>
+          <div class="bk-wrap">
+            <table class="bk-rep">
+              <thead><tr><th>Thời gian</th><th>Người cập nhật</th><th>Dự án</th><th>Cây</th><th>Thao tác</th></tr></thead>
+              <tbody>
+                ${logRows.slice(0, TREE_LOG_LIMIT).map(r => `<tr>
+                  <td>${treeLogTime(r.at)}</td>
+                  <td style="font-weight:600">${escapeHtml(r.by)}</td>
+                  <td>${escapeHtml(r.project)}</td>
+                  <td>${escapeHtml(r.species)} #${r.no}</td>
+                  <td style="font-weight:600;color:${r.planted ? '#15803d' : '#b45309'}">${r.planted ? 'Đã trồng' : 'Chuyển về chưa trồng'}</td>
+                </tr>`).join('') || '<tr><td colspan="5">Chưa có lượt tick nào phù hợp bộ lọc.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bk-card">
           <h3>Chi tiết theo Dự án &amp; Cây xanh (${filtered.length} dòng)</h3>
           <div class="bk-wrap">
             <table class="bk-rep">
@@ -4005,6 +4232,12 @@ async function showTrees() {
       }));
       document.getElementById('trSyncBtn')?.addEventListener('click', () => renderTreeReportsView(container));
       document.getElementById('trExportBtn')?.addEventListener('click', () => exportTreeReportCSV(filtered));
+      document.getElementById('trUpdExportBtn')?.addEventListener('click', () => exportTreeUpdateCSV(updates));
+      document.getElementById('trLogExportBtn')?.addEventListener('click', () => exportTreeLogCSV(logRows));
+      document.getElementById('trClearBtn')?.addEventListener('click', () => {
+        Object.assign(treeReportFilter, { from: '', to: '', user: '' });
+        renderTreeReportsView(container);
+      });
     }
 
     let fleetUI = {
