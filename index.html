@@ -3339,6 +3339,26 @@ async function showTrees() {
             const panel = document.createElement('div');
             panel.style.cssText = 'background:#fff;margin:10px;padding:8px 10px;border-radius:8px;font-size:12px;max-height:55vh;overflow:auto;display:' + (isMapLayerPanelHidden() ? 'none' : 'block');
             window._gmLayerPanel = panel;
+            const gmBulk = document.createElement('div');
+            gmBulk.style.cssText = 'display:flex;gap:6px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid #e2e8f0';
+            const mkGmBulkBtn = (txt, bg, fg, bd, checkVal) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = txt;
+                b.style.cssText = `flex:1;padding:3px 6px;font-size:11px;font-weight:700;border-radius:6px;background:${bg};color:${fg};border:1px solid ${bd};cursor:pointer;white-space:nowrap`;
+                b.onclick = ev => {
+                    ev.stopPropagation();
+                    panel.querySelectorAll('input[type="checkbox"]').forEach(c => {
+                        if (c.checked !== checkVal) { c.checked = checkVal; c.dispatchEvent(new Event('change')); }
+                    });
+                };
+                return b;
+            };
+            gmBulk.append(
+                mkGmBulkBtn('Tắt tất cả', '#fef2f2', '#b91c1c', '#fca5a5', false),
+                mkGmBulkBtn('Bật tất cả', '#ecfdf5', '#065f46', '#6ee7b7', true)
+            );
+            panel.append(gmBulk);
             const addCheck = (label, on, toggle) => { const l = document.createElement('label'), c = document.createElement('input'); l.style.display = 'block'; c.type = 'checkbox'; c.checked = on; c.onchange = () => toggle(c.checked); l.append(c, ' ' + label); panel.append(l); };
             BED_LAYERS.forEach(([k, label, , on]) => addCheck(label, on, v => beds[k].forEach(o => o.setMap(v ? map : null))));
             addCheck(`Cây (${all.length})`, true, v => map.data.setMap(v ? map : null));
@@ -3589,7 +3609,34 @@ async function showTrees() {
             }
             const ctl = L.control.layers(baseLayers, layers, { collapsed: true }).addTo(map);
             const ctlEl = el.querySelector('.leaflet-control-layers');
-            if (ctlEl && isMapLayerPanelHidden()) ctlEl.style.display = 'none';
+            if (ctlEl) {
+                const overlaysEl = ctlEl.querySelector('.leaflet-control-layers-overlays');
+                if (overlaysEl) {
+                    const lfBulk = document.createElement('div');
+                    lfBulk.style.cssText = 'display:flex;gap:6px;margin:4px 0 6px;padding:4px 0 6px;border-bottom:1px solid #e2e8f0';
+                    const mkLfBulkBtn = (txt, bg, fg, bd, checkVal) => {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.textContent = txt;
+                        b.style.cssText = `flex:1;padding:3px 6px;font-size:11px;font-weight:700;border-radius:6px;background:${bg};color:${fg};border:1px solid ${bd};cursor:pointer;white-space:nowrap`;
+                        L.DomEvent.disableClickPropagation(b);
+                        b.onclick = ev => {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            overlaysEl.querySelectorAll('input[type="checkbox"]').forEach(c => {
+                                if (c.checked !== checkVal) c.click();
+                            });
+                        };
+                        return b;
+                    };
+                    lfBulk.append(
+                        mkLfBulkBtn('Tắt tất cả', '#fef2f2', '#b91c1c', '#fca5a5', false),
+                        mkLfBulkBtn('Bật tất cả', '#ecfdf5', '#065f46', '#6ee7b7', true)
+                    );
+                    overlaysEl.before(lfBulk);
+                }
+                if (isMapLayerPanelHidden()) ctlEl.style.display = 'none';
+            }
             const clickCbs = [];
             map.on('click', e => { if (window._measure && window._measure.active) handleMeasurePick(e.latlng.lat, e.latlng.lng); else clickCbs.forEach(fn => fn(e.latlng.lat, e.latlng.lng)); });
             const kmlVis = loadKmlLayers().filter(l => !isMapLayerRemoved('k:' + l.id) && !hid.has('k:' + l.id));
