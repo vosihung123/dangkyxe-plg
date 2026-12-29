@@ -1646,6 +1646,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
     // ROLE-BASED NAVIGATION
     // =========================================================================
     function getDefaultTab(user) {
+      if (user && user.role !== 'admin') return 'map';
       if (hasPerm(user, 'dang_ky_xe') || hasPerm(user, 'duyet_xe')) return 'fleet';
       if (hasPerm(user, 'xem_lich_xe_ca_nhan') && !hasPerm(user, 'quan_ly_tai_khoan')) return 'my_trips';
       return 'map';
@@ -1676,6 +1677,8 @@ svg.leaflet-image-layer.leaflet-interactive path {
       if (hasPerm(user, 'gan_phan_cong')) {
         tabs.push({ id: 'admin_assign', label: 'Gán xe & tài xế', icon: 'link-2' });
       }
+      // Chế độ user: Bản đồ số đứng đầu
+      if (user && user.role !== 'admin') tabs.sort((a, b) => (b.id === 'map') - (a.id === 'map'));
       return tabs;
     }
 
@@ -2290,7 +2293,7 @@ function delBar(el) {
         liveBadge.onclick = () => focusLiveUsersOnMap();
         quick.append(togglePanelBtn, statusFilter, locateBtn, measureBtn, liveBadge, kmlBtn, kmlInput, hideAllBtn, showAllTreesBtn, showAllBtn);
     } else {
-        quick.append(togglePanelBtn, statusFilter, locateBtn, measureBtn, hideAllBtn, showAllTreesBtn, showAllBtn);
+        quick.append(togglePanelBtn, statusFilter, locateBtn, measureBtn);
     }
     el.before(quick);
     if (!isMapAdmin()) return;
@@ -3348,7 +3351,7 @@ function renderTreeLegend(el) {
 async function showTrees() {
     applyMapPermDeletions();
     const el = document.getElementById('geoMap'), msg = document.getElementById('geoMsg');
-    const hid = mapHidden();
+    const hid = isMapAdmin() ? mapHidden() : new Set(); // user luôn thấy đủ lớp
     const xr = !isMapLayerRemoved('p:XR') && !hid.has('p:XR');
     const isPolyLayer = k => k === 'bed' || k[0] === 's';
     const TREES = Object.fromEntries(Object.entries(window.TREES).filter(([n]) => xr && !isMapLayerRemoved('t:' + n) && !hid.has('t:' + n)));
@@ -5536,6 +5539,8 @@ async function showTrees() {
 
     // Boot
     if (!fbConfig.enabled) addNewStaff();
+    // User mở lại app khi còn đăng nhập cũng vào thẳng Bản đồ
+    if (state.isAuthenticated && getCurrentUser()?.role !== 'admin') state.activeTab = 'map';
     renderApp();
     startFirebasePolling();
   </script>
