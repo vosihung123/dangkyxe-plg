@@ -1674,6 +1674,9 @@ svg.leaflet-image-layer.leaflet-interactive path {
       if (hasPerm(user, 'gan_phan_cong')) {
         tabs.push({ id: 'admin_assign', label: 'Gán xe & tài xế', icon: 'link-2' });
       }
+      if (user.role === 'admin') {
+        tabs.push({ id: 'admin_catalog', label: 'Bản vẽ & Cây', icon: 'trees' });
+      }
       // Bản đồ số đứng đầu cho mọi tài khoản
       tabs.sort((a, b) => (b.id === 'map') - (a.id === 'map'));
       return tabs;
@@ -1928,6 +1931,10 @@ function applySyncedMapLayerNames(nextNames, mergedNames, changed) {
     try { localStorage.setItem(LAYER_NAMES_BASE_KEY, JSON.stringify(mergedNames && typeof mergedNames === 'object' ? mergedNames : {})); } catch (e) {}
     if (changed) {
         if (typeof updateTreeLegendStats === 'function') updateTreeLegendStats();
+        if (typeof state !== 'undefined' && state.activeTab === 'admin_catalog' && document.activeElement?.tagName !== 'INPUT') {
+            const v = document.getElementById('appView');
+            if (v && typeof renderCatalogView === 'function') renderCatalogView(v);
+        }
         if (typeof state !== 'undefined' && state.activeTab === 'tree_reports') {
             const v = document.getElementById('appView');
             if (v && typeof renderTreeReportsView === 'function') renderTreeReportsView(v);
@@ -2731,6 +2738,7 @@ function buildPolyPopupHTML(name, zone, m2, color, polyId) {
             <span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:${escapeHtml(c)};border:1px solid rgba(15,23,42,.25);flex-shrink:0;margin-top:2px"></span>
             <div>
                 <div style="font-weight:700;color:#0f172a">${escapeHtml(name)}</div>
+                ${treeCodeFromId(polyId) ? `<div style="font-size:12px;font-weight:800;color:#9E1422">Mã: ${escapeHtml(treeCodeFromId(polyId))}</div>` : ''}
                 ${zone ? `<div style="font-size:11px;color:#64748b">${escapeHtml(zone)}</div>` : ''}
             </div>
         </div>
@@ -3245,6 +3253,7 @@ function buildTreePopupHTML(id, name, zone, lat, lng) {
             <span style="font-size:18px;line-height:1">${meta.emoji}</span>
             <div>
                 <div style="font-weight:700;color:#0f172a">${escapeHtml(dispName)}</div>
+                <div style="font-size:12px;font-weight:800;color:#9E1422">Mã cây: ${escapeHtml(treeCodeFromId(id))}</div>
                 <div style="font-size:11px;color:#64748b">${escapeHtml(dispZone)} · ${(+lat).toFixed(6)}, ${(+lng).toFixed(6)}</div>
             </div>
         </div>
@@ -3308,7 +3317,7 @@ function updateTreeLegendStats() {
         });
         const html = Object.entries(byLayer).map(([lName, items]) => {
             const badges = Object.values(items).map(sp => {
-                const meta = getTreeIconMeta(sp.name, sp.color);
+                const meta = getTreeIconMeta(String(sp.key || sp.name).replace(/^(t|dl):/, ''), sp.color);
                 const delBtn = (isMapAdmin() && sp.key) ? `<button type="button" data-sp-del="${escapeHtml(sp.key)}" data-sp-label="${escapeHtml(lName + ' · ' + sp.name + ' (' + sp.count + ')')}" title="Xóa chủng loại này khỏi lớp ${escapeHtml(lName)}" style="margin-left:2px;border:none;background:transparent;color:#dc2626;font-weight:700;cursor:pointer;padding:0 2px;line-height:1">×</button>` : '';
                 return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px">
                     <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${meta.color};border:1px solid #334155"></span>
@@ -3359,7 +3368,7 @@ async function showTrees() {
     window._activeTreeEntries = []; window._treeMarkerRefreshers = [];
     delBar(el);
     renderTreeLegend(el);
-    const summary = Object.entries(TREES).map(([n, v]) => `${n}: ${v.length}`).join(', ');
+    const summary = Object.entries(TREES).map(([n, v]) => `${getMapLayerName('t:' + n, n)}: ${v.length}`).join(', ');
     const all = Object.values(TREES).flat();
     let key = '';
     try { key = localStorage.getItem('plg_gkey') || ''; } catch (e) {}
@@ -3431,7 +3440,7 @@ async function showTrees() {
             );
             panel.append(gmBulk);
             const addCheck = (label, on, toggle) => { const l = document.createElement('label'), c = document.createElement('input'); l.style.display = 'block'; c.type = 'checkbox'; c.checked = on; c.onchange = () => toggle(c.checked); l.append(c, ' ' + label); panel.append(l); };
-            BED_LAYERS.forEach(([k, label, , on]) => addCheck(label, on, v => beds[k].forEach(o => o.setMap(v ? map : null))));
+            BED_LAYERS.forEach(([k, label, , on]) => addCheck(CATALOG_BY_KEY['b:' + k] ? `${mapSpeciesLabel('b:' + k, label.replace(/\s*\(\d+\)\s*$/, ''))} (${BEDS[k].length})` : label, on, v => beds[k].forEach(o => o.setMap(v ? map : null))));
             addCheck(`Cây (${all.length})`, true, v => map.data.setMap(v ? map : null));
             map.controls[google.maps.ControlPosition.RIGHT_TOP].push(panel);
             const gmStyleFn = f => {
@@ -3444,7 +3453,7 @@ async function showTrees() {
                 const z = map.getZoom();
                 return {
                     visible: true,
-                    title: `${n} (${planted ? 'Đã trồng' : 'Chưa trồng'})`,
+                    title: `${treeCodeFromId(f.getProperty('tid'))} · ${speciesKeyFromTreeId(f.getProperty('tid'))?.name || n} (${planted ? 'Đã trồng' : 'Chưa trồng'})`,
                     icon: {
                         path: google.maps.SymbolPath.CIRCLE,
                         scale: treeRadiusForZoom(z, planted, true),
@@ -3566,7 +3575,7 @@ async function showTrees() {
                         f.coords[0].forEach(([lat, lng]) => box.extend({ lat, lng }));
                     }
                 });
-                addCheck(`KML · ${layer.name} (${kmlSummary(layer)})`, true, v => objs.forEach(o => o.setMap(v ? map : null)));
+                addCheck(`KML · ${getMapLayerName('k:' + layer.id, layer.name)} (${kmlSummary(layer)})`, true, v => objs.forEach(o => o.setMap(v ? map : null)));
             });
             if (window._fitKmlId) {
                 const target = kmlVis.find(l => l.id === window._fitKmlId);
@@ -3615,7 +3624,7 @@ async function showTrees() {
                     return L.polyline(r, { color, weight: 1, interactive: false });
                 }));
                 if (on) g.addTo(map);
-                layers[label] = g;
+                layers[CATALOG_BY_KEY['b:' + k] ? `${mapSpeciesLabel('b:' + k, label.replace(/\s*\(\d+\)\s*$/, ''))} (${BEDS[k].length})` : label] = g;
             }
             const styleDot = (mk, color, status) => {
                 const planted = status === 'planted';
@@ -3676,7 +3685,7 @@ async function showTrees() {
                 try { (window._treeMarkerRefreshers || []).forEach(fn => fn()); } catch (e) {}
             });
             for (const [n, v] of Object.entries(TREES)) {
-                layers[`${n} (${v.length})`] = L.layerGroup(v.map((p, idx) => makeTreeMarker(`xr:${n}:${idx}`, n, TREE_COLORS[n], 'XR', p))).addTo(map);
+                layers[`${mapSpeciesLabel('t:' + n, n)} (${v.length})`] = L.layerGroup(v.map((p, idx) => makeTreeMarker(`xr:${n}:${idx}`, n, TREE_COLORS[n], 'XR', p))).addTo(map);
             }
             const ctl = L.control.layers(baseLayers, layers, { collapsed: true }).addTo(map);
             const ctlEl = el.querySelector('.leaflet-control-layers');
@@ -3726,7 +3735,7 @@ async function showTrees() {
                     }
                 });
                 g.addTo(map);
-                ctl.addOverlay(g, `KML · ${layer.name} (${kmlSummary(layer)})`);
+                ctl.addOverlay(g, `KML · ${getMapLayerName('k:' + layer.id, layer.name)} (${kmlSummary(layer)})`);
                 const lp = kmlBoundsPoints(layer);
                 kmlAllPts.push(...lp);
                 if (window._fitKmlId === layer.id) kmlFitPts = lp;
@@ -3764,7 +3773,7 @@ async function showTrees() {
                     if (isMapLayerRemoved('dl:' + n) || hid.has('dl:' + n)) return;
                     const color = DAI_LO_COLORS[n] || '#22c55e';
                     const g = L.layerGroup(v.map((p, idx) => { dailoBounds.push(p); return makeTreeMarker(`dailo:${n}:${idx}`, n, color, 'Đại Lộ', p); })).addTo(map);
-                    ctl.addOverlay(g, `${n} (${v.length})`);
+                    ctl.addOverlay(g, `${mapSpeciesLabel('dl:' + n, n)} (${v.length})`);
                 });
             }
             const pts = all.concat(dailoBounds).concat(kmlAllPts);
@@ -3798,7 +3807,7 @@ async function showTrees() {
       renderRoleSwitcher();
       renderNav();
       renderHero();
-      document.getElementById('heroBanner').style.display = ['fleet', 'reports', 'map', 'tree_reports'].includes(state.activeTab) ? 'none' : '';
+      document.getElementById('heroBanner').style.display = ['fleet', 'reports', 'map', 'tree_reports', 'admin_catalog'].includes(state.activeTab) ? 'none' : '';
       updateNotifBadge();
 
       const view = document.getElementById('appView');
@@ -3813,6 +3822,7 @@ async function showTrees() {
       else if (tab === 'reports') renderReportsView(view);
       else if (tab === 'map') renderMapView(view);
       else if (tab === 'tree_reports') renderTreeReportsView(view);
+      else if (tab === 'admin_catalog') renderCatalogView(view);
 
       if (window.lucide) lucide.createIcons();
     }
@@ -3909,6 +3919,7 @@ async function showTrees() {
             projectId,
             project: getMapLayerName(projectId, projectName),
             species: getMapLayerName(keyPrefix + species, species),
+            codes: treeCodeRange(keyPrefix + species),
             total,
             planted,
             unplanted: total - planted,
@@ -3923,8 +3934,8 @@ async function showTrees() {
     function exportTreeReportCSV(rows) {
       const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
       const data = [
-        ['Dự án', 'Chủng loại cây xanh', 'Tổng số', 'Đã trồng', 'Chưa trồng', 'Tỷ lệ hoàn thành (%)'],
-        ...rows.map(r => [r.project, r.species, r.total, r.planted, r.unplanted, r.total ? (r.planted * 100 / r.total).toFixed(1) : '0.0'])
+        ['Dự án', 'Chủng loại cây xanh', 'Dải mã cây', 'Tổng số', 'Đã trồng', 'Chưa trồng', 'Tỷ lệ hoàn thành (%)'],
+        ...rows.map(r => [r.project, r.species, r.codes, r.total, r.planted, r.unplanted, r.total ? (r.planted * 100 / r.total).toFixed(1) : '0.0'])
       ];
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
@@ -3984,9 +3995,9 @@ async function showTrees() {
         const project = getMapLayerName(projectId, zone === 'xr' ? 'Cây XR' : 'Đại Lộ (DXF)');
         const raw = parts[parts.length - 2];
         const species = poly
-          ? `Mảng/bồn: ${raw}`
+          ? `Mảng/bồn: ${CATALOG_BY_KEY['b:' + raw] ? speciesName(CATALOG_BY_KEY['b:' + raw]) : raw}`
           : getMapLayerName((zone === 'xr' ? 't:' : 'dl:') + parts.slice(1, -1).join(':'), parts.slice(1, -1).join(':'));
-        return { at: l.at, by: l.by, planted: l.s === 1, project, species, no: Number(parts[parts.length - 1]) + 1 };
+        return { at: l.at, by: l.by, planted: l.s === 1, project, species, no: Number(parts[parts.length - 1]) + 1, code: treeCodeFromId(l.t) };
       }).filter(r => {
         const day = treeLogDay(r.at);
         return (!f.project || r.project === f.project) && (!f.species || r.species === f.species)
@@ -4001,8 +4012,8 @@ async function showTrees() {
         if (/^[=+\-@]/.test(t)) t = "'" + t;
         return `"${t.replace(/"/g, '""')}"`;
       };
-      const data = [['Thời gian', 'Người cập nhật', 'Dự án', 'Chủng loại cây xanh', 'Cây số', 'Thao tác'],
-        ...rows.map(r => [treeLogTime(r.at), r.by, r.project, r.species, r.no, r.planted ? 'Đã trồng' : 'Chuyển về chưa trồng'])];
+      const data = [['Thời gian', 'Người cập nhật', 'Dự án', 'Chủng loại cây xanh', 'Mã cây', 'Thao tác'],
+        ...rows.map(r => [treeLogTime(r.at), r.by, r.project, r.species, r.code || r.no, r.planted ? 'Đã trồng' : 'Chuyển về chưa trồng'])];
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
       a.download = `nhat-ky-tick-cay_${todayISO()}.csv`;
@@ -4194,7 +4205,7 @@ async function showTrees() {
                   <td>${treeLogTime(r.at)}</td>
                   <td style="font-weight:600">${escapeHtml(r.by)}</td>
                   <td>${escapeHtml(r.project)}</td>
-                  <td>${escapeHtml(r.species)} #${r.no}</td>
+                  <td>${escapeHtml(r.species)} ${r.code ? `<b>${escapeHtml(r.code)}</b>` : '#' + r.no}</td>
                   <td style="font-weight:600;color:${r.planted ? '#15803d' : '#b45309'}">${r.planted ? 'Đã trồng' : 'Chuyển về chưa trồng'}</td>
                 </tr>`).join('') || '<tr><td colspan="5">Chưa có lượt tick nào phù hợp bộ lọc.</td></tr>'}
               </tbody>
@@ -4206,19 +4217,20 @@ async function showTrees() {
           <h3>Chi tiết theo Dự án &amp; Cây xanh (${filtered.length} dòng)</h3>
           <div class="bk-wrap">
             <table class="bk-rep">
-              <thead><tr><th>Dự án</th><th>Cây xanh (chủng loại)</th><th>Tổng số</th><th>Đã trồng</th><th>Chưa trồng</th><th>Tỷ lệ</th></tr></thead>
+              <thead><tr><th>Dự án</th><th>Cây xanh (chủng loại)</th><th>Dải mã</th><th>Tổng số</th><th>Đã trồng</th><th>Chưa trồng</th><th>Tỷ lệ</th></tr></thead>
               <tbody>
                 ${filtered.map(r => {
                   const meta = (typeof getTreeIconMeta === 'function') ? getTreeIconMeta(r.species) : { emoji: '' };
                   return `<tr>
                     <td>${escapeHtml(r.project)}</td>
                     <td style="font-weight:500">${meta.emoji ? meta.emoji + ' ' : ''}${escapeHtml(r.species)}</td>
+                    <td>${escapeHtml(r.codes)}</td>
                     <td>${num(r.total)}</td>
                     <td style="color:#15803d;font-weight:700">${num(r.planted)}</td>
                     <td style="color:#b45309;font-weight:600">${num(r.unplanted)}</td>
                     <td>${bar(r.planted, r.total)}</td>
                   </tr>`;
-                }).join('') || '<tr><td colspan="6">Không có chủng loại cây phù hợp bộ lọc.</td></tr>'}
+                }).join('') || '<tr><td colspan="7">Không có chủng loại cây phù hợp bộ lọc.</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -5533,6 +5545,315 @@ async function showTrees() {
     document.getElementById('genericModal').addEventListener('click', (e) => {
       if (e.target.id === 'genericModal') closeModal();
     });
+
+    // =========================================================================
+    // QUẢN LÝ BẢN VẼ & DANH MỤC CÂY (Admin)
+    // Tên cây và tiền tố mã lưu chung trong mapLayerNames nên được đồng bộ Firebase
+    // =========================================================================
+    // Chụp số lượng gốc trước mọi thao tác xóa lớp, để mã cây không bị đánh lại
+    const CATALOG_SPECIES = (() => {
+      const list = [], byId = {};
+      const add = (base, type, key, drawing, count) => {
+        let sp = byId[base];
+        if (!sp) { sp = byId[base] = { id: base, base, type, latin: '', parts: [] }; list.push(sp); }
+        sp.parts.push({ key, drawing, count });
+        return sp;
+      };
+      Object.entries(window.TREES || {}).forEach(([n, v]) => add(n, 'tree', 't:' + n, 'p:XR', v.length));
+      Object.entries(DAI_LO_DATA.trees || {}).forEach(([n, v]) => {
+        const m = n.match(/^Đại Lộ · (.*?)\s*(?:\((.*)\))?$/);
+        const sp = add(m ? m[1] : n, 'tree', 'dl:' + n, 'p:DAILO', v.length);
+        if (m && m[2]) sp.latin = m[2];
+      });
+      (window.BED_LAYERS || []).forEach(([k, label]) => {
+        if (!/^s\d+$/.test(k) || !BEDS[k]) return;
+        add(label.replace(/\s*\(\d+\)\s*$/, ''), 'bed', 'b:' + k, 'p:XR', BEDS[k].length);
+      });
+      return list;
+    })();
+    const CATALOG_BY_KEY = {};
+    CATALOG_SPECIES.forEach(sp => sp.parts.forEach(p => { CATALOG_BY_KEY[p.key] = sp; }));
+
+    function suggestTreePrefix(name) {
+      const words = String(name || '').replace(/\(.*?\)/g, ' ').replace(/[đĐ]/g, 'D')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+      if (!words.length) return 'CY';
+      return words.length === 1 ? words[0].slice(0, 2) : words.map(w => w[0]).join('');
+    }
+    function speciesName(sp) {
+      for (const p of sp.parts) {
+        const c = getMapLayerName(p.key, '');
+        if (c) return c;
+      }
+      return sp.base;
+    }
+    const speciesPrefix = sp => getMapLayerName('code:' + sp.id, suggestTreePrefix(sp.base));
+    const formatTreeCode = (prefix, no) => prefix + String(no).padStart(2, '0');
+    // key = 't:..' | 'dl:..' | 'b:..' ; index tính từ 0. Đánh số liên tục qua các bản vẽ
+    function treeCodeOf(key, index) {
+      const sp = CATALOG_BY_KEY[key];
+      if (!sp) return '';
+      let before = 0;
+      for (const p of sp.parts) {
+        if (p.key === key) return formatTreeCode(speciesPrefix(sp), before + index + 1);
+        before += p.count;
+      }
+      return '';
+    }
+    function treeCodeFromId(id) {
+      const m = String(id || '').match(/^(xr|dailo|poly:xr):(.*):(\d+)$/);
+      if (!m) return '';
+      const pre = m[1] === 'xr' ? 't:' : m[1] === 'dailo' ? 'dl:' : 'b:';
+      return treeCodeOf(pre + m[2], Number(m[3]));
+    }
+    function treeCodeRange(key) {
+      const p = CATALOG_BY_KEY[key]?.parts.find(x => x.key === key);
+      if (!p || !p.count) return '';
+      return p.count === 1 ? treeCodeOf(key, 0) : `${treeCodeOf(key, 0)} – ${treeCodeOf(key, p.count - 1)}`;
+    }
+    // Tên hiển thị của một lớp cây trên bản đồ
+    function mapSpeciesLabel(key, rawName) {
+      const name = getMapLayerName(key, rawName);
+      const label = key.startsWith('dl:') && !name.startsWith('Đại Lộ') ? `Đại Lộ · ${name}` : name;
+      const sp = CATALOG_BY_KEY[key];
+      return sp ? `${speciesPrefix(sp)} · ${label}` : label;
+    }
+
+    let catalogUI = { tab: 'trees', q: '' };
+    const drawingName = id => getMapLayerName(id, id === 'p:XR' ? 'Cây XR' : 'Đại Lộ (DXF)');
+    const catalogBtn = (act, key, text, color) => `<button type="button" class="bk-btn" data-act="${act}" data-key="${escapeHtml(key)}"${color ? ` style="color:${color}"` : ''}>${text}</button>`;
+
+    function renderCatalogView(container) {
+      if (!isMapAdmin()) { container.innerHTML = ''; return; }
+      const tabBtn = (id, text) => `<button type="button" class="bk-btn" data-sub="${id}" style="${catalogUI.tab === id ? 'background:#9E1422;border-color:#9E1422;color:#fff' : ''}">${text}</button>`;
+      container.innerHTML = `<div class="bk">
+        <div class="bk-card">
+          <div class="bk-head">
+            <h3>Bản vẽ &amp; Danh mục cây</h3>
+            <div style="display:flex;gap:8px">${tabBtn('trees', 'Danh mục cây')}${tabBtn('drawings', 'Bản vẽ')}</div>
+          </div>
+        </div>
+        <div id="catalogBody"></div>
+      </div>`;
+      container.querySelectorAll('[data-sub]').forEach(b => b.addEventListener('click', () => { catalogUI.tab = b.dataset.sub; renderCatalogView(container); }));
+      const body = container.querySelector('#catalogBody');
+      if (catalogUI.tab === 'drawings') renderCatalogDrawings(body, container);
+      else renderCatalogTrees(body, container);
+    }
+
+    function renderCatalogTrees(body, container) {
+      const num = n => n.toLocaleString('vi-VN');
+      const rows = type => CATALOG_SPECIES.filter(s => s.type === type).map(sp => {
+        const total = sp.parts.reduce((a, p) => a + p.count, 0);
+        const pre = speciesPrefix(sp);
+        const name = speciesName(sp);
+        const where = sp.parts.map(p => `${escapeHtml(drawingName(p.drawing))}: ${num(p.count)} <span style="color:#6B7280">(${escapeHtml(treeCodeRange(p.key))})</span>`).join('<br>');
+        const removed = sp.parts.every(p => isMapLayerRemoved(p.key) || isMapLayerRemoved(p.drawing));
+        return `<tr data-search="${escapeHtml((name + ' ' + sp.base + ' ' + sp.latin + ' ' + pre).toLowerCase())}">
+          <td style="font-weight:800">${escapeHtml(pre)}</td>
+          <td style="font-weight:600">${escapeHtml(name)}${removed ? ' <span style="color:#b91c1c">(đã xóa khỏi bản đồ)</span>' : ''}${sp.latin ? `<div style="font-weight:400;font-style:italic;color:#6B7280">${escapeHtml(sp.latin)}</div>` : ''}</td>
+          <td>${where}</td>
+          <td>${num(total)}</td>
+          <td>${catalogBtn('edit-sp', sp.id, 'Sửa tên / mã', '#2563eb')}</td>
+        </tr>`;
+      }).join('');
+      const table = (title, type, unit) => `<div class="bk-card">
+        <h3>${title}</h3>
+        <div class="bk-wrap"><table class="bk-rep">
+          <thead><tr><th>Tiền tố</th><th>Tên cây</th><th>Bản vẽ (dải mã)</th><th>${unit}</th><th></th></tr></thead>
+          <tbody>${rows(type)}</tbody>
+        </table></div>
+      </div>`;
+      body.innerHTML = `<div style="display:flex;flex-direction:column;gap:20px">
+        <div class="bk-card">
+          <div class="bk-grid">
+            <label>Tìm theo tên hoặc tiền tố<input type="search" id="catSearch" value="${escapeHtml(catalogUI.q)}" placeholder="Ví dụ: Me tây, CL"></label>
+            <label>Tra mã cây<input type="search" id="catLookup" placeholder="Ví dụ: MT01"></label>
+          </div>
+          <div id="catLookupResult" style="font-size:13px;margin-top:8px"></div>
+          <div style="margin-top:10px">${catalogBtn('export', '', 'Xuất danh sách mã cây (CSV)')}</div>
+        </div>
+        ${table('Cây lớn (mỗi cây một mã)', 'tree', 'Số cây')}
+        ${table('Cây bụi / thảm (mỗi mảng một mã)', 'bed', 'Số mảng')}
+      </div>`;
+      const filter = () => body.querySelectorAll('tr[data-search]').forEach(tr => { tr.style.display = tr.dataset.search.includes(catalogUI.q.trim().toLowerCase()) ? '' : 'none'; });
+      body.querySelector('#catSearch').addEventListener('input', e => { catalogUI.q = e.target.value; filter(); });
+      filter();
+      body.querySelector('#catLookup').addEventListener('input', e => {
+        const out = body.querySelector('#catLookupResult');
+        const code = e.target.value.trim().toUpperCase();
+        if (!code) { out.textContent = ''; return; }
+        const hit = allTreeRecords().find(r => r.code.toUpperCase() === code);
+        out.innerHTML = hit
+          ? `<b>${escapeHtml(hit.code)}</b> · ${escapeHtml(hit.name)} · ${escapeHtml(hit.drawing)} · ${hit.planted ? 'Đã trồng' : 'Chưa trồng'} · <a href="https://www.google.com/maps?q=${hit.lat},${hit.lng}" target="_blank" rel="noopener" style="color:#9E1422;font-weight:700;text-decoration:underline">Xem vị trí</a>`
+          : 'Không tìm thấy mã này.';
+      });
+      body.querySelectorAll('[data-act="edit-sp"]').forEach(b => b.addEventListener('click', () => openSpeciesModal(b.dataset.key, container)));
+      body.querySelector('[data-act="export"]').addEventListener('click', exportTreeCodesCSV);
+    }
+
+    function allTreeRecords() {
+      const out = [];
+      CATALOG_SPECIES.forEach(sp => {
+        const name = speciesName(sp), prefix = speciesPrefix(sp);
+        let no = 0;
+        sp.parts.forEach(p => {
+          const raw = p.key.slice(p.key.indexOf(':') + 1);
+          const data = p.key.startsWith('t:') ? (window.TREES || {})[raw] : p.key.startsWith('dl:') ? DAI_LO_DATA.trees?.[raw] : (window.BEDS || {})[raw];
+          const removed = !data || isMapLayerRemoved(p.key) || isMapLayerRemoved(p.drawing);
+          for (let i = 0; i < p.count; i++) {
+            no++;
+            if (removed) continue;
+            const id = sp.type === 'bed' ? `poly:xr:${raw}:${i}` : `${p.key.startsWith('t:') ? 'xr' : 'dailo'}:${raw}:${i}`;
+            let lat, lng;
+            if (sp.type === 'bed') {
+              let ring = data[i];
+              while (Array.isArray(ring[0][0])) ring = ring[0];
+              lat = +(ring.reduce((a, q) => a + q[0], 0) / ring.length).toFixed(7);
+              lng = +(ring.reduce((a, q) => a + q[1], 0) / ring.length).toFixed(7);
+            } else [lat, lng] = data[i];
+            out.push({ code: formatTreeCode(prefix, no), name, drawing: drawingName(p.drawing), lat, lng, planted: getTreeStatus(id) === 'planted' });
+          }
+        });
+      });
+      return out;
+    }
+    function downloadCSV(filename, data) {
+      const cell = v => {
+        let t = String(v ?? '');
+        if (/^[=+\-@]/.test(t)) t = "'" + t;
+        return `"${t.replace(/"/g, '""')}"`;
+      };
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    function exportTreeCodesCSV() {
+      downloadCSV(`danh-muc-ma-cay_${todayISO()}.csv`, [['Mã cây', 'Tên cây', 'Bản vẽ', 'Vĩ độ', 'Kinh độ', 'Tình trạng'],
+        ...allTreeRecords().map(r => [r.code, r.name, r.drawing, r.lat, r.lng, r.planted ? 'Đã trồng' : 'Chưa trồng'])]);
+    }
+
+    function openSpeciesModal(id, container) {
+      const sp = CATALOG_SPECIES.find(s => s.id === id);
+      if (!sp || !isMapAdmin()) return;
+      openModal('Sửa tên và mã cây', `<form id="spForm" class="bk" style="gap:12px">
+        <label>Tên cây<input id="spName" value="${escapeHtml(speciesName(sp))}" maxlength="80" required></label>
+        <label>Tiền tố mã (chữ và số, tối đa 6)<input id="spPrefix" value="${escapeHtml(speciesPrefix(sp))}" maxlength="6" required></label>
+        <div id="spPreview" style="font-size:12px;color:#6B7280"></div>
+        <button type="submit" class="bk-submit">Lưu và cập nhật bản đồ</button>
+        <button type="button" id="spReset" class="bk-btn">Khôi phục tên và mã mặc định</button>
+      </form>`);
+      const nameEl = document.getElementById('spName'), preEl = document.getElementById('spPrefix');
+      const total = sp.parts.reduce((a, p) => a + p.count, 0);
+      const clean = v => v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const preview = () => {
+        const p = clean(preEl.value) || '?';
+        document.getElementById('spPreview').textContent = `Mã sẽ là: ${formatTreeCode(p, 1)}${total > 1 ? ` → ${formatTreeCode(p, total)}` : ''}`;
+      };
+      // Đổi tên thì gợi ý tiền tố theo tên mới, trừ khi Admin đã tự nhập tiền tố
+      let typedPrefix = preEl.value !== suggestTreePrefix(speciesName(sp));
+      nameEl.addEventListener('input', () => { if (!typedPrefix) preEl.value = suggestTreePrefix(nameEl.value); preview(); });
+      preEl.addEventListener('input', () => { typedPrefix = true; preview(); });
+      preview();
+      const save = (name, prefix) => {
+        sp.parts.forEach(p => setMapLayerName(p.key, name === sp.base ? '' : name));
+        setMapLayerName('code:' + sp.id, prefix === suggestTreePrefix(sp.base) ? '' : prefix);
+        closeModal();
+        renderCatalogView(container);
+        showToast(`Đã lưu: ${speciesName(sp)} (${speciesPrefix(sp)})`);
+      };
+      const conflict = (name, prefix) => {
+        const other = CATALOG_SPECIES.filter(s => s !== sp);
+        if (other.some(s => speciesName(s).toLowerCase() === name.toLowerCase())) return `Tên "${name}" đang dùng cho loại cây khác.`;
+        const dup = other.find(s => speciesPrefix(s) === prefix);
+        return dup ? `Tiền tố "${prefix}" đang dùng cho ${speciesName(dup)}. Hãy chọn tiền tố khác.` : '';
+      };
+      const trySave = (name, prefix) => {
+        if (!name || !prefix) return showToast('Cần nhập tên cây và tiền tố mã.', 'warn');
+        // Tiền tố kết thúc bằng số sẽ gây trùng mã (A1 + 05 và A + 105)
+        if (/\d$/.test(prefix)) return showToast('Tiền tố phải kết thúc bằng chữ cái.', 'warn');
+        const err = conflict(name, prefix);
+        if (err) return showToast(err, 'warn');
+        save(name, prefix);
+      };
+      document.getElementById('spForm').addEventListener('submit', e => { e.preventDefault(); trySave(nameEl.value.trim(), clean(preEl.value)); });
+      document.getElementById('spReset').addEventListener('click', () => trySave(sp.base, suggestTreePrefix(sp.base)));
+    }
+
+    function renderCatalogDrawings(body, container) {
+      const del = mapDel(), perm = mapPermDel(), hid = mapHidden();
+      const state_ = k => del.has(k) ? '<span style="color:#b91c1c">Đã xóa tạm</span>' : hid.has(k) ? '<span style="color:#b45309">Đang ẩn</span>' : '<span style="color:#15803d">Đang hiện</span>';
+      const actions = (k, kml) => catalogBtn('rename', k, 'Đổi tên', '#2563eb') + ' '
+        + (del.has(k) ? catalogBtn('restore', k, 'Khôi phục', '#047857') : catalogBtn('toggle', k, hid.has(k) ? 'Hiện' : 'Ẩn') + ' ' + catalogBtn('soft', k, 'Xóa', '#d97706'))
+        + (kml ? ' ' + catalogBtn('purge', k, 'Xóa vĩnh viễn', '#dc2626') : '');
+      const row = (k, name, content, kml, sub) => perm.has(k) ? '' : `<tr>
+        <td style="${sub ? 'padding-left:28px' : 'font-weight:700'}">${escapeHtml(name)}</td><td>${escapeHtml(content)}</td><td>${state_(k)}</td><td>${actions(k, kml)}</td></tr>`;
+      const speciesIn = d => CATALOG_SPECIES.filter(s => s.parts.some(p => p.drawing === d && !perm.has(p.key)));
+      const content = d => {
+        const list = speciesIn(d), count = t => list.filter(s => s.type === t).reduce((a, s) => a + s.parts.filter(p => p.drawing === d && !perm.has(p.key)).reduce((x, p) => x + p.count, 0), 0);
+        const trees = count('tree'), beds = count('bed');
+        return `${list.length} loại cây · ${trees.toLocaleString('vi-VN')} cây${beds ? ` · ${beds} mảng cây bụi` : ''}`;
+      };
+      const kml = loadKmlLayers();
+      body.innerHTML = `<div class="bk-card">
+        <div class="bk-head">
+          <h3>Danh sách bản vẽ</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="bk-btn" id="catUpload">Tải lên bản vẽ KML</button>
+            <button type="button" class="bk-btn" id="catOpenMap">Mở bản đồ số</button>
+            <input type="file" id="catFile" accept=".kml,application/vnd.google-earth.kml+xml,text/xml" multiple hidden>
+          </div>
+        </div>
+        <div class="bk-wrap"><table class="bk-rep">
+          <thead><tr><th>Bản vẽ / lớp</th><th>Nội dung</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+          <tbody>
+            ${row('p:XR', drawingName('p:XR'), content('p:XR'))}
+            ${row('p:DAILO', drawingName('p:DAILO'), content('p:DAILO'))}
+            ${(DAI_LO_DATA.veg || []).length ? row('dl:veg', getMapLayerName('dl:veg', 'Đại Lộ · Bồn cây bụi'), `${DAI_LO_DATA.veg.length} mảng`, false, true) : ''}
+            ${(DAI_LO_DATA.lawn || []).length ? row('dl:lawn', getMapLayerName('dl:lawn', 'Đại Lộ · Thảm cỏ'), `${DAI_LO_DATA.lawn.length} mảng`, false, true) : ''}
+            ${kml.map(l => row('k:' + l.id, getMapLayerName('k:' + l.id, l.name), 'KML · ' + kmlSummary(l), true)).join('')}
+          </tbody>
+        </table></div>
+        <p style="font-size:12px;color:#6B7280;margin-top:10px">Tên bản vẽ và tên cây được đồng bộ cho mọi người. File KML tải lên và thao tác Ẩn / Xóa chỉ lưu trên trình duyệt của máy này.</p>
+      </div>`;
+      const persist = () => {
+        saveSet('plg_map_del', del); saveSet('plg_map_perm_del', perm); saveSet('plg_map_hidden', hid);
+        renderCatalogView(container);
+      };
+      const defaults = { 'p:XR': 'Cây XR', 'p:DAILO': 'Đại Lộ (DXF)', 'dl:veg': 'Đại Lộ · Bồn cây bụi', 'dl:lawn': 'Đại Lộ · Thảm cỏ' };
+      body.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
+        if (!isMapAdmin()) return;
+        const k = b.dataset.key, act = b.dataset.act;
+        const label = defaults[k] || kml.find(l => 'k:' + l.id === k)?.name || k;
+        if (act === 'rename') return renameMapLayerPrompt(k, label, () => renderCatalogView(container));
+        if (act === 'toggle') { if (hid.has(k)) hid.delete(k); else hid.add(k); }
+        if (act === 'restore') del.delete(k);
+        if (act === 'soft') { if (!confirm(`Xóa tạm "${getMapLayerName(k, label)}" khỏi bản đồ?`)) return; del.add(k); }
+        if (act === 'purge') {
+          if (!confirm(`XÓA VĨNH VIỄN "${getMapLayerName(k, label)}"? Không thể khôi phục.`)) return;
+          del.delete(k); hid.delete(k); perm.add(k); purgeLayerData(k);
+        }
+        persist();
+      }));
+      const file = body.querySelector('#catFile');
+      body.querySelector('#catUpload').addEventListener('click', () => file.click());
+      body.querySelector('#catOpenMap').addEventListener('click', () => { state.activeTab = 'map'; renderApp(); });
+      file.addEventListener('change', async () => {
+        const layers = loadKmlLayers();
+        let added = 0;
+        for (const f of Array.from(file.files || [])) {
+          try { layers.push(parseKmlText(await f.text(), f.name.replace(/\.kml$/i, '').trim() || 'Lớp KML')); added++; }
+          catch (err) { alert(`Lỗi đọc file "${f.name}": ${err.message}`); }
+        }
+        if (!added) return;
+        try { saveKmlLayers(layers); }
+        catch (err) { return alert('File KML quá lớn so với bộ nhớ trình duyệt. Hãy giảm dung lượng hoặc xóa bớt lớp KML cũ.'); }
+        showToast(`Đã tải lên ${added} bản vẽ KML.`);
+        renderCatalogView(container);
+      });
+    }
 
     // Boot
     if (!fbConfig.enabled) addNewStaff();
