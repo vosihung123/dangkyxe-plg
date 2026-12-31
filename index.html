@@ -4271,9 +4271,165 @@ async function showTrees() {
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       };
     }
+    // --- CẬP NHẬT HÀNG LOẠT TRẠNG THÁI TRỒNG THEO LÝ TRÌNH (chỉ Admin) ---
+    const LY_PAGE = 100;
+    const lyBulk = { line: 0, from: '', to: '', pos: new Set(['left', 'mid', 'right']), species: '', status: '', applied: null, picked: new Set(), page: 0, last: null };
+    function lyParse(text) {
+      const m = String(text).trim().replace(/^km\s*/i, '').replace(/,/g, '.').match(/^(?:(\d+)\s*\+\s*)?(\d+(?:\.\d+)?)$/);
+      return m ? Number(m[1] || 0) * 1000 + Number(m[2]) : NaN;
+    }
+    // Cây và mảng cây XR đang hiển thị, kèm vị trí trên tuyến
+    function lyBulkItems() {
+      const out = [];
+      if (isMapLayerRemoved('p:XR')) return out;
+      const add = (id, species, unit, qty, lat, lng) => {
+        const at = lyLocate(id, lat, lng), dist = at.d * 110600;
+        if (dist <= LY_MAX_M) out.push({ id, species, unit, qty, line: at.line, s: at.s, pos: dist <= LY_MEDIAN_M ? 'mid' : at.side });
+      };
+      Object.entries(window.TREES || {}).forEach(([n, v]) => {
+        if (isMapLayerRemoved('t:' + n)) return;
+        const name = getMapLayerName('t:' + n, n);
+        v.forEach((p, i) => add(`xr:${n}:${i}`, name, 'cây', 1, p[0], p[1]));
+      });
+      (window.BED_LAYERS || []).forEach(([k, label]) => {
+        if (!(k === 'bed' || k[0] === 's') || isMapLayerRemoved('b:' + k)) return;
+        const name = getMapLayerName('b:' + k, label.replace(/\s*\(\d+\)\s*$/, ''));
+        window.BEDS[k].forEach((g, i) => {
+          const ring = typeof g[0][0] === 'number' ? g : g[0];
+          add(`poly:xr:${k}:${i}`, name, 'm²', geoPolyAreaSqm(g), ring.reduce((t, p) => t + p[0], 0) / ring.length, ring.reduce((t, p) => t + p[1], 0) / ring.length);
+        });
+      });
+      return out;
+    }
+    function lyBulkMatches(items) {
+      const q = lyBulk.applied;
+      if (!q) return [];
+      return items.filter(x => x.line === q.line && x.s >= q.from - 0.5 && x.s <= q.to + 0.5 && q.pos.has(x.pos)
+        && (!q.species || x.species === q.species) && (!q.status || getTreeStatus(x.id) === q.status))
+        .sort((a, b) => a.s - b.s || a.pos.localeCompare(b.pos) || a.species.localeCompare(b.species, 'vi'));
+    }
+    // Ghi một lần cho cả danh sách; chỉ những mục thực sự đổi trạng thái mới được ghi nhật ký
+    function setTreeStatusBulk(ids, status) {
+      const map = loadTreeStatus();
+      const changed = ids.filter(id => (map[id] === 'planted') !== (status === 'planted'));
+      if (!changed.length) return changed;
+      const write = st => changed.forEach(id => { if (st === 'planted') map[id] = 'planted'; else delete map[id]; });
+      write(status);
+      try { localStorage.setItem(TREE_STATUS_KEY, JSON.stringify(map)); }
+      catch (e) { write(status === 'planted' ? 'unplanted' : 'planted'); return null; }
+      const meta = loadTreeMeta(), log = loadTreeLog(), u = getCurrentUser(), at = Date.now();
+      const by = (u && (u.name || u.username)) || 'Người dùng';
+      const batch = Math.random().toString(36).slice(2, 8);
+      changed.forEach((id, i) => {
+        meta[id] = { by, at, status };
+        log[`${at}_${batch}${i}`] = { t: id, by, at, s: status === 'planted' ? 1 : 0 };
+      });
+      try { localStorage.setItem(TREE_META_KEY, JSON.stringify(meta)); } catch (e) {}
+      saveTreeLog();
+      if (typeof fbConfig !== 'undefined' && fbConfig.enabled && typeof scheduleSync === 'function') {
+        fbDirty = true;
+        scheduleSync();
+      }
+      return changed;
+    }
+    function renderLyBulk(container) {
+      const host = container.querySelector('.bk');
+      let card = container.querySelector('#lyBulk');
+      if (!host || !isMapAdmin()) { card?.remove(); return; }
+      if (!card) {
+        card = document.createElement('div');
+        card.id = 'lyBulk';
+        card.className = 'bk-card';
+        host.insertBefore(card, host.querySelector('#lyReport'));
+      }
+      const items = lyBulkItems();
+      const matches = lyBulkMatches(items);
+      const ids = new Set(matches.map(x => x.id));
+      lyBulk.picked.forEach(id => { if (!ids.has(id)) lyBulk.picked.delete(id); });
+      const pages = Math.max(1, Math.ceil(matches.length / LY_PAGE));
+      lyBulk.page = Math.min(lyBulk.page, pages - 1);
+      const shown = matches.slice(lyBulk.page * LY_PAGE, (lyBulk.page + 1) * LY_PAGE);
+      const end = LY_TRINH[lyBulk.line].pts[LY_TRINH[lyBulk.line].pts.length - 1][0];
+      const species = [...new Set(items.map(x => x.species))].sort((a, b) => a.localeCompare(b, 'vi'));
+      const opt = (v, t, cur) => `<option value="${escapeHtml(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${escapeHtml(t)}</option>`;
+      const posName = Object.fromEntries(LY_POS);
+      const n = lyBulk.picked.size;
+      card.innerHTML = `<h3>Cập nhật hàng loạt theo lý trình</h3>
+        <form class="bk-grid" style="margin-top:12px" data-b="form">
+          <label>Tuyến<select data-f="line">${LY_TRINH.map((a, i) => opt(i, a.name, lyBulk.line)).join('')}</select></label>
+          <label>Chủng loại<select data-f="species">${opt('', 'Tất cả chủng loại', lyBulk.species)}${species.map(s => opt(s, s, lyBulk.species)).join('')}</select></label>
+          <label>Từ lý trình<input data-f="from" value="${escapeHtml(lyBulk.from)}" placeholder="VD: 0+000"></label>
+          <label>Đến lý trình (tối đa ${lyFormat(end)})<input data-f="to" value="${escapeHtml(lyBulk.to)}" placeholder="VD: 0+500"></label>
+          <label>Trạng thái hiện tại<select data-f="status">${opt('', 'Tất cả', lyBulk.status)}${opt('unplanted', 'Chưa trồng', lyBulk.status)}${opt('planted', 'Đã trồng', lyBulk.status)}</select></label>
+          <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;font-weight:700">${LY_POS.map(([k, t]) => `<span style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-pos="${k}" style="width:auto;margin:0" ${lyBulk.pos.has(k) ? 'checked' : ''}>${t}</span>`).join('')}</div>
+          <button type="submit" class="bk-submit full" style="margin-top:0">Lập danh sách</button>
+        </form>
+        ${lyBulk.applied ? `
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px;font-size:13px">
+          <b>Đã chọn ${n} / ${matches.length} mục</b>
+          <button type="button" class="bk-btn" data-b="all">Chọn tất cả ${matches.length}</button>
+          <button type="button" class="bk-btn" data-b="none">Bỏ chọn</button>
+          <button type="button" class="bk-btn" data-b="planted" ${n ? '' : 'disabled style="opacity:.4"'}>✅ Chuyển sang Đã trồng</button>
+          <button type="button" class="bk-btn" data-b="unplanted" ${n ? '' : 'disabled style="opacity:.4"'}>↩️ Chuyển sang Chưa trồng</button>
+        </div>
+        <div class="bk-wrap" style="max-height:50vh;overflow:auto"><table class="bk-rep"><thead><tr><th>Chọn</th><th>Lý trình</th><th>Vị trí</th><th>Mã</th><th>Chủng loại</th><th>Khối lượng</th><th>Trạng thái</th></tr></thead>
+          <tbody>${shown.map(x => `<tr><td><input type="checkbox" data-id="${escapeHtml(x.id)}" aria-label="Chọn ${escapeHtml(treeCodeFromId(x.id))}" style="width:auto;margin:0" ${lyBulk.picked.has(x.id) ? 'checked' : ''}></td><td>${lyFormat(x.s)}</td><td>${posName[x.pos]}</td><td>${escapeHtml(treeCodeFromId(x.id))}</td><td>${escapeHtml(x.species)}</td><td>${x.qty.toLocaleString('vi-VN', { maximumFractionDigits: 1 })} ${x.unit}</td><td>${getTreeStatus(x.id) === 'planted' ? 'Đã trồng' : 'Chưa trồng'}</td></tr>`).join('') || '<tr><td colspan="7">Không có cây nào khớp điều kiện.</td></tr>'}</tbody></table></div>
+        ${pages > 1 ? `<div style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px"><button type="button" class="bk-btn" data-b="prev">‹ Trước</button>Trang ${lyBulk.page + 1} / ${pages}<button type="button" class="bk-btn" data-b="next">Sau ›</button></div>` : ''}` : ''}
+        ${lyBulk.last ? `<button type="button" class="bk-btn" data-b="undo" style="margin-top:10px">Hoàn tác lần vừa rồi (${lyBulk.last.ids.length} mục)</button>` : ''}`;
+
+      const q = s => card.querySelector(s);
+      const redraw = () => renderLyBulk(container);
+      card.querySelectorAll('[data-f]').forEach(el => el.oninput = () => {
+        lyBulk[el.dataset.f] = el.dataset.f === 'line' ? Number(el.value) : el.value;
+        // Đổi điều kiện thì danh sách cũ không còn đúng
+        lyBulk.applied = null; lyBulk.picked.clear();
+        if (el.tagName === 'SELECT') redraw();
+      });
+      card.querySelectorAll('[data-pos]').forEach(el => el.onchange = () => {
+        if (el.checked) lyBulk.pos.add(el.dataset.pos); else lyBulk.pos.delete(el.dataset.pos);
+        lyBulk.applied = null; lyBulk.picked.clear(); redraw();
+      });
+      q('[data-b="form"]').onsubmit = e => {
+        e.preventDefault();
+        const from = lyParse(lyBulk.from), to = lyParse(lyBulk.to);
+        if (!(from >= 0 && to > from)) return showToast('Nhập lý trình từ – đến, ví dụ 0+000 và 0+500.', 'warn');
+        lyBulk.applied = { line: lyBulk.line, from, to, pos: new Set(lyBulk.pos), species: lyBulk.species, status: lyBulk.status };
+        lyBulk.picked.clear(); lyBulk.page = 0;
+        redraw();
+      };
+      card.querySelectorAll('[data-id]').forEach(el => el.onchange = () => {
+        if (el.checked) lyBulk.picked.add(el.dataset.id); else lyBulk.picked.delete(el.dataset.id);
+        redraw();
+      });
+      const on = (name, fn) => { const b = q(`[data-b="${name}"]`); if (b) b.onclick = fn; };
+      on('all', () => { matches.forEach(x => lyBulk.picked.add(x.id)); redraw(); });
+      on('none', () => { lyBulk.picked.clear(); redraw(); });
+      on('prev', () => { lyBulk.page = Math.max(0, lyBulk.page - 1); redraw(); });
+      on('next', () => { lyBulk.page++; redraw(); });
+      const apply = (list, status, isUndo) => {
+        const changed = setTreeStatusBulk(list, status);
+        if (!changed) return showToast('Bộ nhớ trình duyệt đầy, chưa lưu được.', 'warn');
+        lyBulk.last = isUndo || !changed.length ? null : { ids: changed, status };
+        lyBulk.picked.clear();
+        refreshTreeStatusVisuals();
+        renderTreeReportsView(container);
+        showToast(changed.length ? `Đã cập nhật ${changed.length} mục.` : 'Các mục đã chọn vốn ở trạng thái này.');
+      };
+      ['planted', 'unplanted'].forEach(status => on(status, () => {
+        const label = status === 'planted' ? 'Đã trồng' : 'Chưa trồng';
+        const a = lyBulk.applied;
+        if (confirm(`Chuyển ${lyBulk.picked.size} mục (${LY_TRINH[a.line].name}, ${lyFormat(a.from)} – ${lyFormat(a.to)}) sang "${label}"?`)) apply([...lyBulk.picked], status);
+      }));
+      on('undo', () => {
+        const last = lyBulk.last;
+        const back = last.status === 'planted' ? 'unplanted' : 'planted';
+        if (confirm(`Hoàn tác ${last.ids.length} mục vừa cập nhật?`)) apply(last.ids, back, true);
+      });
+    }
     function renderTreeReportsView(container) {
       renderTreeReportsBase(container);
       renderLyReport(container);
+      renderLyBulk(container);
     }
     function renderTreeReportsBase(container) {
       const allRows = collectTreeReportData();
