@@ -3377,7 +3377,7 @@ function lyNearest(pts, lat, lng) {
         const a = pts[i - 1], b = pts[i], dx = (b[2] - a[2]) * k, dy = b[1] - a[1];
         const f = Math.max(0, Math.min(1, ((lng - a[2]) * k * dx + (lat - a[1]) * dy) / (dx * dx + dy * dy || 1)));
         const d = Math.hypot((lng - a[2]) * k - f * dx, lat - a[1] - f * dy);
-        if (d < best.d) best = { d, s: a[0] + f * (b[0] - a[0]) };
+        if (d < best.d) best = { d, s: a[0] + f * (b[0] - a[0]), side: dx * (lat - a[1]) - dy * (lng - a[2]) * k > 0 ? 'left' : 'right' };
     }
     return best;
 }
@@ -4158,7 +4158,112 @@ async function showTrees() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
+    // --- BÁO CÁO CÂY XANH ĐÃ TRỒNG THEO LÝ TRÌNH ---
+    const lyReport = { step: 500, all: false };
+    const lyCache = new Map();
+    function lyLocate(key, lat, lng) {
+      let hit = lyCache.get(key);
+      if (!hit) {
+        LY_TRINH.forEach((al, line) => {
+          const n = lyNearest(al.pts, lat, lng);
+          if (!hit || n.d < hit.d) hit = { d: n.d, s: n.s, line, side: n.side };
+        });
+        lyCache.set(key, hit);
+      }
+      return hit;
+    }
+    // Cây và mảng cây của bản vẽ XR được gán theo tim tuyến (mảng tính theo tâm); Đại Lộ chưa có lý trình
+    function collectLyReport(step) {
+      const groups = new Map();
+      const add = (zone, id, label, unit, qty, lat, lng) => {
+        const at = zone === 'xr' ? lyLocate(id, lat, lng) : null;
+        const line = at ? at.line : LY_TRINH.length;
+        const from = at ? Math.floor(at.s / step) * step : 0;
+        const key = [line, from, label, unit].join('|');
+        let g = groups.get(key);
+        if (!g) {
+          const end = at ? Math.min(from + step, LY_TRINH[line].pts[LY_TRINH[line].pts.length - 1][0]) : 0;
+          g = { line, from, label, unit, lineName: at ? LY_TRINH[line].name : 'Đại Lộ (chưa có lý trình)', range: at ? `${lyFormat(from)} – ${lyFormat(end)}` : '—', left: 0, right: 0, planted: 0, total: 0 };
+          groups.set(key, g);
+        }
+        g.total += qty;
+        if (getTreeStatus(id) !== 'planted') return;
+        g.planted += qty;
+        if (at) g[at.side] += qty;
+      };
+      const center = geom => {
+        const ring = typeof geom[0][0] === 'number' ? geom : geom[0];
+        return [ring.reduce((t, p) => t + p[0], 0) / ring.length, ring.reduce((t, p) => t + p[1], 0) / ring.length];
+      };
+      const dl = (typeof DAI_LO_DATA === 'object' && DAI_LO_DATA) || {};
+      if (!isMapLayerRemoved('p:XR')) {
+        Object.entries(window.TREES || {}).forEach(([n, v]) => {
+          if (isMapLayerRemoved('t:' + n)) return;
+          v.forEach((p, i) => add('xr', `xr:${n}:${i}`, getMapLayerName('t:' + n, n), 'cây', 1, p[0], p[1]));
+        });
+        (window.BED_LAYERS || []).forEach(([k, label]) => {
+          if (!(k === 'bed' || k[0] === 's') || isMapLayerRemoved('b:' + k)) return;
+          const name = getMapLayerName('b:' + k, label.replace(/\s*\(\d+\)\s*$/, ''));
+          window.BEDS[k].forEach((g, i) => add('xr', `poly:xr:${k}:${i}`, name, 'm²', geoPolyAreaSqm(g), ...center(g)));
+        });
+      }
+      if (!isMapLayerRemoved('p:DAILO')) {
+        Object.entries(dl.trees || {}).forEach(([n, v]) => {
+          if (isMapLayerRemoved('dl:' + n)) return;
+          v.forEach((p, i) => add('dailo', `dailo:${n}:${i}`, getMapLayerName('dl:' + n, n), 'cây', 1, p[0], p[1]));
+        });
+        [['lawn', 'Đại Lộ · Thảm cỏ'], ['veg', 'Đại Lộ · Bồn cây bụi']].forEach(([k, label]) => {
+          if (isMapLayerRemoved('dl:' + k)) return;
+          (dl[k] || []).forEach((g, i) => add('dailo', `poly:dl:${k}:${i}`, getMapLayerName('dl:' + k, label), 'm²', geoPolyAreaSqm(g), ...center(g)));
+        });
+      }
+      return [...groups.values()].sort((a, b) => a.line - b.line || a.from - b.from || a.unit.localeCompare(b.unit, 'vi') || a.label.localeCompare(b.label, 'vi'));
+    }
+    function renderLyReport(container) {
+      const host = container.querySelector('.bk');
+      if (!host) return;
+      let card = host.querySelector('#lyReport');
+      if (!card) {
+        card = document.createElement('div');
+        card.id = 'lyReport';
+        card.className = 'bk-card';
+        host.insertBefore(card, host.children[1] || null);
+      }
+      const all = collectLyReport(lyReport.step);
+      const rows = all.filter(r => lyReport.all || r.planted > 0);
+      const num = (v, unit) => v.toLocaleString('vi-VN', { maximumFractionDigits: unit === 'm²' ? 1 : 0 });
+      const pct = r => r.total ? (r.planted * 100 / r.total).toFixed(1).replace('.', ',') : '0';
+      const side = (r, k) => r.line < LY_TRINH.length ? num(r[k], r.unit) : '—';
+      const sum = (unit, k) => all.filter(r => r.unit === unit).reduce((t, r) => t + r[k], 0);
+      const head = ['Tuyến', 'Đoạn lý trình', 'Chủng loại', 'Đơn vị', 'Đã trồng bên trái', 'Đã trồng bên phải', 'Tổng đã trồng', 'Khối lượng thiết kế', 'Tỷ lệ (%)'];
+      const cells = r => [r.lineName, r.range, r.label, r.unit, side(r, 'left'), side(r, 'right'), num(r.planted, r.unit), num(r.total, r.unit), pct(r)];
+      card.innerHTML = `<div class="bk-head"><h3>Cây xanh đã trồng theo lý trình</h3><button type="button" class="bk-btn" data-ly="csv">Xuất Excel (CSV)</button></div>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:12px;font-size:12px">
+          <span>Chia đoạn</span><select class="bk-btn" data-ly="step">${[100, 500, 1000].map(s => `<option value="${s}" ${s === lyReport.step ? 'selected' : ''}>${s === 1000 ? '1 km' : s + ' m'}</option>`).join('')}</select>
+          <span style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-ly="all" style="width:auto;margin:0;display:inline" ${lyReport.all ? 'checked' : ''}> Hiện cả đoạn chưa trồng</span></div>
+        <div class="bk-stats" style="margin-top:12px"><div class="bk-stat ok"><small>Cây đã trồng</small>${num(sum('cây', 'planted'))} / ${num(sum('cây', 'total'))}</div>
+          <div class="bk-stat ok"><small>Mảng, bồn đã trồng (m²)</small>${num(sum('m²', 'planted'), 'm²')} / ${num(sum('m²', 'total'), 'm²')}</div></div>
+        <div class="bk-wrap" style="max-height:60vh;overflow:auto"><table class="bk-rep"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+          <tbody>${rows.map(r => `<tr>${cells(r).map(c => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${head.length}">Chưa có hạng mục nào được đánh dấu "Đã trồng".</td></tr>`}</tbody></table></div>
+        <p style="font-size:11px;color:#6B7280;margin-top:8px">Trái/phải tính theo chiều lý trình tăng. Mảng, bồn được xếp vào đoạn chứa tâm mảng. Lớp bồn cây và lớp cây trong bồn chồng nhau một phần, nên không dùng tổng m² để nghiệm thu khối lượng.</p>`;
+      card.querySelector('[data-ly="step"]').onchange = e => { lyReport.step = Number(e.target.value); renderLyReport(container); };
+      card.querySelector('[data-ly="all"]').onchange = e => { lyReport.all = e.target.checked; renderLyReport(container); };
+      card.querySelector('[data-ly="csv"]').onclick = () => {
+        const cell = v => { let t = String(v ?? ''); if (/^[=+\-@]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
+        // Số trong file xuất không dùng dấu phân cách hàng nghìn để Excel cộng được
+        const data = [head, ...rows.map(r => cells(r).map((c, i) => i >= 4 && i <= 7 ? c.replace(/\./g, '') : c))];
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+        a.download = `cay-da-trong-theo-ly-trinh_${todayISO()}.csv`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      };
+    }
     function renderTreeReportsView(container) {
+      renderTreeReportsBase(container);
+      renderLyReport(container);
+    }
+    function renderTreeReportsBase(container) {
       const allRows = collectTreeReportData();
       const projects = [...new Set(allRows.map(r => r.project))];
       if (treeReportFilter.project && !projects.includes(treeReportFilter.project)) treeReportFilter.project = '';
