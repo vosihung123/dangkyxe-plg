@@ -4160,6 +4160,9 @@ async function showTrees() {
     }
     // --- BÁO CÁO CÂY XANH ĐÃ TRỒNG THEO LÝ TRÌNH ---
     const lyReport = { step: 500, all: false };
+    // Cách tim tuyến tới 15 m là dải phân cách (cây XR cụm ở 0–7 m và từ 22 m trở ra); quá 80 m coi là ngoài tuyến
+    const LY_MEDIAN_M = 15, LY_MAX_M = 80;
+    const LY_POS = [['left', 'Trái tuyến'], ['mid', 'Dải phân cách'], ['right', 'Phải tuyến']];
     const lyCache = new Map();
     function lyLocate(key, lat, lng) {
       let hit = lyCache.get(key);
@@ -4176,20 +4179,24 @@ async function showTrees() {
     function collectLyReport(step) {
       const groups = new Map();
       const add = (zone, id, label, unit, qty, lat, lng) => {
-        const at = zone === 'xr' ? lyLocate(id, lat, lng) : null;
+        const near = zone === 'xr' ? lyLocate(id, lat, lng) : null;
+        const dist = near ? near.d * 110600 : 0;
+        const at = near && dist <= LY_MAX_M ? near : null;
+        const pos = at ? (dist <= LY_MEDIAN_M ? 'mid' : at.side) : null;
         const line = at ? at.line : LY_TRINH.length;
         const from = at ? Math.floor(at.s / step) * step : 0;
-        const key = [line, from, label, unit].join('|');
+        const key = [zone, line, from, label, unit].join('|');
         let g = groups.get(key);
         if (!g) {
           const end = at ? Math.min(from + step, LY_TRINH[line].pts[LY_TRINH[line].pts.length - 1][0]) : 0;
-          g = { line, from, label, unit, lineName: at ? LY_TRINH[line].name : 'Đại Lộ (chưa có lý trình)', range: at ? `${lyFormat(from)} – ${lyFormat(end)}` : '—', left: 0, right: 0, planted: 0, total: 0 };
+          g = { line, from, label, unit, lineName: at ? LY_TRINH[line].name : zone === 'xr' ? 'Ngoài tuyến' : 'Đại Lộ (chưa có lý trình)', range: at ? `${lyFormat(from)} – ${lyFormat(end)}` : '—', left: 0, mid: 0, right: 0, leftAll: 0, midAll: 0, rightAll: 0, planted: 0, total: 0 };
           groups.set(key, g);
         }
         g.total += qty;
+        if (pos) g[pos + 'All'] += qty;
         if (getTreeStatus(id) !== 'planted') return;
         g.planted += qty;
-        if (at) g[at.side] += qty;
+        if (pos) g[pos] += qty;
       };
       const center = geom => {
         const ring = typeof geom[0][0] === 'number' ? geom : geom[0];
@@ -4235,23 +4242,28 @@ async function showTrees() {
       const pct = r => r.total ? (r.planted * 100 / r.total).toFixed(1).replace('.', ',') : '0';
       const side = (r, k) => r.line < LY_TRINH.length ? num(r[k], r.unit) : '—';
       const sum = (unit, k) => all.filter(r => r.unit === unit).reduce((t, r) => t + r[k], 0);
-      const head = ['Tuyến', 'Đoạn lý trình', 'Chủng loại', 'Đơn vị', 'Đã trồng bên trái', 'Đã trồng bên phải', 'Tổng đã trồng', 'Khối lượng thiết kế', 'Tỷ lệ (%)'];
-      const cells = r => [r.lineName, r.range, r.label, r.unit, side(r, 'left'), side(r, 'right'), num(r.planted, r.unit), num(r.total, r.unit), pct(r)];
+      const head = ['Tuyến', 'Đoạn lý trình', 'Chủng loại', 'Đơn vị',
+        ...LY_POS.flatMap(([, t]) => [`${t} - đã trồng`, `${t} - thiết kế`]), 'Tổng đã trồng', 'Tổng thiết kế', 'Tỷ lệ (%)'];
+      const cells = r => [r.lineName, r.range, r.label, r.unit,
+        ...LY_POS.flatMap(([k]) => [side(r, k), side(r, k + 'All')]), num(r.planted, r.unit), num(r.total, r.unit), pct(r)];
+      const thead = `<tr>${head.slice(0, 4).map(h => `<th rowspan="2">${h}</th>`).join('')}${[...LY_POS.map(p => p[1]), 'Tổng cộng'].map(t => `<th colspan="2" style="text-align:center">${t}</th>`).join('')}<th rowspan="2">Tỷ lệ (%)</th></tr>
+        <tr>${'<th>Đã trồng</th><th>Thiết kế</th>'.repeat(4)}</tr>`;
+      const posStats = LY_POS.map(([k, t]) => `<div class="bk-stat"><small>${t} (cây)</small>${num(sum('cây', k))} / ${num(sum('cây', k + 'All'))}</div>`).join('');
       card.innerHTML = `<div class="bk-head"><h3>Cây xanh đã trồng theo lý trình</h3><button type="button" class="bk-btn" data-ly="csv">Xuất Excel (CSV)</button></div>
         <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:12px;font-size:12px">
           <span>Chia đoạn</span><select class="bk-btn" data-ly="step">${[100, 500, 1000].map(s => `<option value="${s}" ${s === lyReport.step ? 'selected' : ''}>${s === 1000 ? '1 km' : s + ' m'}</option>`).join('')}</select>
           <span style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-ly="all" style="width:auto;margin:0;display:inline" ${lyReport.all ? 'checked' : ''}> Hiện cả đoạn chưa trồng</span></div>
         <div class="bk-stats" style="margin-top:12px"><div class="bk-stat ok"><small>Cây đã trồng</small>${num(sum('cây', 'planted'))} / ${num(sum('cây', 'total'))}</div>
-          <div class="bk-stat ok"><small>Mảng, bồn đã trồng (m²)</small>${num(sum('m²', 'planted'), 'm²')} / ${num(sum('m²', 'total'), 'm²')}</div></div>
-        <div class="bk-wrap" style="max-height:60vh;overflow:auto"><table class="bk-rep"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+          <div class="bk-stat ok"><small>Mảng, bồn đã trồng (m²)</small>${num(sum('m²', 'planted'), 'm²')} / ${num(sum('m²', 'total'), 'm²')}</div>${posStats}</div>
+        <div class="bk-wrap" style="max-height:60vh;overflow:auto"><table class="bk-rep"><thead>${thead}</thead>
           <tbody>${rows.map(r => `<tr>${cells(r).map(c => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${head.length}">Chưa có hạng mục nào được đánh dấu "Đã trồng".</td></tr>`}</tbody></table></div>
-        <p style="font-size:11px;color:#6B7280;margin-top:8px">Trái/phải tính theo chiều lý trình tăng. Mảng, bồn được xếp vào đoạn chứa tâm mảng. Lớp bồn cây và lớp cây trong bồn chồng nhau một phần, nên không dùng tổng m² để nghiệm thu khối lượng.</p>`;
+        <p style="font-size:11px;color:#6B7280;margin-top:8px">Trái/phải tính theo chiều lý trình tăng. Dải phân cách: cách tim tuyến không quá 15 m. Mảng, bồn được xếp vào đoạn chứa tâm mảng. Lớp bồn cây và lớp cây trong bồn chồng nhau một phần, nên không dùng tổng m² để nghiệm thu khối lượng.</p>`;
       card.querySelector('[data-ly="step"]').onchange = e => { lyReport.step = Number(e.target.value); renderLyReport(container); };
       card.querySelector('[data-ly="all"]').onchange = e => { lyReport.all = e.target.checked; renderLyReport(container); };
       card.querySelector('[data-ly="csv"]').onclick = () => {
         const cell = v => { let t = String(v ?? ''); if (/^[=+\-@]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
         // Số trong file xuất không dùng dấu phân cách hàng nghìn để Excel cộng được
-        const data = [head, ...rows.map(r => cells(r).map((c, i) => i >= 4 && i <= 7 ? c.replace(/\./g, '') : c))];
+        const data = [head, ...rows.map(r => cells(r).map((c, i) => i >= 4 && i <= 11 ? c.replace(/\./g, '') : c))];
         const a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
         a.download = `cay-da-trong-theo-ly-trinh_${todayISO()}.csv`;
